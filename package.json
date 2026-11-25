@@ -1,6 +1,6 @@
 {
   "name": "dsh-hindsight-manager",
-  "version": "0.5.0",
+  "version": "0.7.1",
   "description": "Settings panel for the official Hindsight plugin in DeepSeek Harness",
   "type": "module",
   "main": "index.js",
@@ -13,20 +13,34 @@
     "index.js",
     "client.js",
     "activity.js",
+    "auto-recall.js",
+    "workspace-config.js",
     "activity.config.json",
     "cordis.patch.yml",
+    "development.config.json",
+    "hindsight-evaluation.config.json",
     "manager.config.json",
-    "runtime-patches",
+    "scripts/prepare-dev.mjs",
     "scripts/test-runtime.mjs",
+    "scripts/evaluate-hindsight.mjs",
+    "scripts/evaluate-hindsight-worker.mjs",
     "tests/runtime",
     "tests/host-modules.mjs",
     "tests/fixtures/api-contract-1.2.3.json",
+    "docs/hindsight-read-contracts.md",
+    "docs/hindsight-evaluation.md",
     "README.md",
     "LICENSE"
   ],
   "engines": {
     "node": ">=24.9.0",
     "dsh": "0.2.2-rc.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-session": "0.2.2-rc.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-session": "0.2.2-rc.1"
   },
   "dsh": {
     "manifestVersion": 1,
@@ -44,9 +58,12 @@
     }
   },
   "scripts": {
+    "dev:prepare": "node scripts/prepare-dev.mjs",
     "test": "node --test --test-isolation=none tests/*.test.mjs",
     "test:runtime": "node scripts/test-runtime.mjs",
-    "check": "node --check index.js && node --check client.js && node --check activity.js"
+    "eval:plan": "node scripts/evaluate-hindsight.mjs --plan",
+    "eval:run": "node scripts/evaluate-hindsight.mjs --run",
+    "check": "node --check index.js && node --check client.js && node --check activity.js && node --check auto-recall.js && node --check workspace-config.js && node --check scripts/evaluate-hindsight.mjs && node --check scripts/evaluate-hindsight-worker.mjs"
   },
   "repository": {
     "type": "git",

@@ -4,26 +4,34 @@
   "maxRequestBytes": 1048576,
   "errorPreviewChars": 300,
   "officialPackagePath": "",
-  "declarationFile": "dsh-enhancement.json",
-  "supportedEnhancement": {
-    "upstream": {
-      "name": "@vectorize-io/hindsight-coding-agents",
-      "version": "0.8.8"
-    },
-    "patchSetVersion": "2",
-    "defaultsFile": "dsh-memory.config.json"
-  },
   "bankListLimit": 100,
   "options": {
-    "autoInjectModes": ["none", "recall", "pages", "reflect"],
-    "recallBudgets": ["low", "mid", "high"],
-    "recallTypes": ["world", "experience", "observation"]
+    "autoInjectModes": [
+      "none",
+      "recall",
+      "pages",
+      "reflect"
+    ],
+    "recallBudgets": [
+      "low",
+      "mid",
+      "high"
+    ],
+    "recallTypes": [
+      "world",
+      "experience",
+      "observation"
+    ]
   },
   "recallDefaults": {
-    "types": ["observation"],
+    "types": [
+      "observation"
+    ],
     "budget": "low",
     "max_tokens": 2000,
-    "include": { "entities": null }
+    "include": {
+      "entities": null
+    }
   },
   "formDefaults": {
     "serverMode": "cloud",
@@ -34,7 +42,38 @@
     "optInPaths": [],
     "retainSessions": true,
     "autoInject": "reflect",
-    "autoInjectEveryTurns": 0,
     "injectTimeoutMs": 7000
+  },
+  "detailConnections": [],
+  "workspaceResolution": {
+    "defaultStaticBankId": "coding",
+    "defaultBankIdTemplate": "coding-agent::{gitProject}",
+    "defaultProjectName": "unknown",
+    "templateContext": {
+      "harness": "dsh",
+      "channel": null,
+      "user": null
+    }
+  },
+  "autoRecall": {
+    "enabled": false,
+    "mode": "recall",
+    "everyTurns": 1,
+    "timeoutMs": 7000,
+    "recallOptions": {
+      "types": [
+        "observation",
+        "world",
+        "experience"
+      ],
+      "budget": "low",
+      "max_tokens": 2000
+    },
+    "pageSearchLimit": 3,
+    "reflectBudget": "low"
+  },
+  "officialPackage": {
+    "name": "@vectorize-io/hindsight-coding-agents",
+    "version": "0.8.8"
   }
 }

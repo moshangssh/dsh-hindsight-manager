@@ -3,14 +3,19 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from '
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import managerConfig from './manager.config.json' with { type: 'json' };
-import { registerActivity } from './activity.js';
+import { registerActivity, RECALL_EVENT, WRITEBACK_EVENT } from './activity.js';
+import { registerAutoRecall } from './auto-recall.js';
+import { resolveWorkspaceOverrides } from './workspace-config.js';
+
+export { resolveWorkspaceOverrides } from './workspace-config.js';
 
 export const name = 'hindsight-manager';
-export const inject = ['webServer', 'connection'];
+export const inject = [];
 
 const ACTION_ROUTES = {
   state: '/plugins/dsh-hindsight-manager/state',
   runtime: '/plugins/dsh-hindsight-manager/runtime',
+  detail: '/plugins/dsh-hindsight-manager/detail',
   test: '/plugins/dsh-hindsight-manager/test',
   save: '/plugins/dsh-hindsight-manager/save',
   banks: '/plugins/dsh-hindsight-manager/banks',
@@ -44,39 +49,59 @@ const INHERIT_GROUPS = {
   injectTimeoutMs: ['injectTimeoutMs'], recallOptions: ['recallOptions'],
 };
 
-/** 只读取关联产物的声明和参数，不导入运行时，也不检测进程状态。 */
-function readEnhancement(settings) {
+/** 仅读取安装包信息，不导入官方模块或读取本地补丁声明。 */
+function readOfficialPackage(settings) {
   const packagePath = normalizeDir(settings.officialPackagePath);
-  const enhancement = {
-    status: 'unlinked', packagePath, upstreamVersion: null, patchSetVersion: null,
-    autoInjectEveryTurns: false, error: null,
-  };
-  if (!packagePath) return { enhancement, policy: {} };
+  if (!packagePath) return null;
   try {
     const installed = JSON.parse(readFileSync(join(packagePath, 'package.json'), 'utf8'));
-    const expected = settings.supportedEnhancement;
-    if (installed.name !== expected.upstream.name) throw new Error('关联目录不是支持的官方 Hindsight 包');
-    enhancement.upstreamVersion = installed.version;
-    const declarationPath = join(packagePath, settings.declarationFile);
-    if (!existsSync(declarationPath)) return { enhancement: { ...enhancement, status: 'undeclared' }, policy: {} };
-    const declaration = JSON.parse(readFileSync(declarationPath, 'utf8'));
-    if (!isObject(declaration) || !isObject(declaration.upstream)
-      || declaration.upstream.name !== installed.name || declaration.upstream.version !== installed.version
-      || installed.version !== expected.upstream.version || declaration.patchSetVersion !== expected.patchSetVersion
-      || declaration.defaultsFile !== expected.defaultsFile
-      || typeof declaration.capabilities?.autoInjectEveryTurns !== 'boolean') {
-      throw new Error('增强声明与关联包或当前支持基线不一致');
-    }
-    const policy = JSON.parse(readFileSync(join(packagePath, declaration.defaultsFile), 'utf8'));
-    if (!isObject(policy)) throw new Error('增强参数文件必须是 JSON 对象');
-    return {
-      enhancement: { ...enhancement, status: 'declared', patchSetVersion: declaration.patchSetVersion,
-        autoInjectEveryTurns: declaration.capabilities.autoInjectEveryTurns },
-      policy,
-    };
+    return { name: installed.name, version: installed.version, packagePath };
   } catch (error) {
-    return { enhancement: { ...enhancement, status: 'error', error: String(error.message) }, policy: {} };
+    return { status: 'unavailable', packagePath, error: error.message };
   }
+}
+
+/** 从明确配置中取得本次目标的连接；工作区未知时不推测路径级凭证。 */
+export function resolveDetailConnection(target, raw, settings = managerConfig) {
+  const normalizedUrl = (url) => url.replace(/\/+$/, '');
+  const matches = (connection) => normalizedUrl(connection.apiUrl) === normalizedUrl(target.apiUrl)
+    && connection.bankId === target.bankId;
+  const explicit = settings.detailConnections.filter(matches);
+  if (explicit.length === 1) return explicit[0];
+  if (explicit.length > 1) return null;
+  const connectionKeys = ['apiUrl', 'apiToken', 'serverMode', 'apiPort'];
+  const configured = mergedDshConfig(raw);
+  let connection = resolveSettings(configured, settings);
+  const applyConnection = (section) => {
+    if (Object.hasOwn(section, 'apiToken')) connection.apiToken = section.apiToken;
+    if (['apiUrl', 'serverMode', 'apiPort'].some((key) => Object.hasOwn(section, key))) {
+      const resolved = resolveSettings({
+        serverMode: section.serverMode ?? connection.serverMode, apiPort: section.apiPort ?? connection.apiPort,
+        apiUrl: section.apiUrl ?? (connection.serverMode === 'daemon' ? undefined : connection.apiUrl),
+      }, settings);
+      connection = { ...connection, ...selected(resolved, ['apiUrl', 'serverMode', 'apiPort']) };
+    }
+  };
+  const paths = Object.entries(configured.paths ?? {});
+  const overrides = resolveWorkspaceOverrides(configured, target.workspaceRoot, settings.workspaceResolution);
+  if (overrides.status === 'failed' || target.workspaceRoot && overrides.status !== 'resolved') return null;
+  if (!target.workspaceRoot && paths.some(([, entry]) => connectionKeys.some((key) => Object.hasOwn(entry, key)))) return null;
+  if (target.workspaceRoot) {
+    if (overrides.path) applyConnection(overrides.path);
+  }
+  const { originalId, bank } = overrides;
+  const banks = configured.banks ?? {};
+  if (originalId !== undefined) {
+    const actualId = typeof bank?.bank === 'string' && bank.bank ? bank.bank : originalId;
+    if (actualId !== target.bankId) return null;
+    if (bank) applyConnection(bank);
+  } else {
+    const candidates = Object.entries(banks).filter(([id, bank]) =>
+      (typeof bank.bank === 'string' && bank.bank ? bank.bank : id) === target.bankId);
+    if (candidates.some(([, bank]) => connectionKeys.some((key) => Object.hasOwn(bank, key)) || Object.hasOwn(bank, 'bank'))) return null;
+  }
+  if (normalizedUrl(connection.apiUrl) !== normalizedUrl(target.apiUrl)) return null;
+  return { apiUrl: target.apiUrl, bankId: target.bankId, apiToken: connection.apiToken };
 }
 
 function resolveSettings(raw, settings) {
@@ -105,11 +130,15 @@ function displayValues(section) {
   };
 }
 
+function mergedDshConfig(raw) {
+  const harness = raw.harnesses?.dsh;
+  return { ...raw, ...harness, paths: { ...raw.paths, ...harness?.paths }, banks: { ...raw.banks, ...harness?.banks } };
+}
+
 /** 原始配置先合并，默认值在解析展示值时补齐。 */
 function dshSettings(configPath, settings = managerConfig) {
   const raw = readConfigFile(configPath);
-  const { policy } = readEnhancement(settings);
-  return resolveSettings({ ...policy, ...raw, ...raw.harnesses?.dsh }, settings);
+  return resolveSettings(mergedDshConfig(raw), settings);
 }
 
 function serviceUrl(section) {
@@ -118,13 +147,11 @@ function serviceUrl(section) {
 
 function readSettings(configPath, settings = managerConfig) {
   const raw = readConfigFile(configPath);
-  const { policy, enhancement } = readEnhancement(settings);
-  const merged = { ...policy, ...raw, ...raw.harnesses?.dsh };
+  const merged = { ...raw, ...raw.harnesses?.dsh };
   const section = resolveSettings(merged, settings);
-  const inherited = resolveSettings({ ...policy, ...raw }, settings);
+  const inherited = resolveSettings(raw, settings);
   const sourceFor = (key) => ({
-    layer: Object.hasOwn(raw.harnesses?.dsh ?? {}, key) ? 'dsh' : Object.hasOwn(raw, key) ? 'global'
-      : Object.hasOwn(policy, key) ? 'policy' : 'default', key,
+    layer: Object.hasOwn(raw.harnesses?.dsh ?? {}, key) ? 'dsh' : Object.hasOwn(raw, key) ? 'global' : 'default', key,
   });
   const overrides = {};
   const sources = {};
@@ -155,7 +182,9 @@ function readSettings(configPath, settings = managerConfig) {
     inherited: displayValues(inherited),
     configured,
     options: settings.options,
-    enhancement,
+    officialPackage: readOfficialPackage(settings),
+    legacyFrequency: { supported: false, configured: merged.autoInjectEveryTurns ?? null },
+    autoRecall: settings.autoRecall,
   };
 }
 
@@ -181,7 +210,7 @@ function saveSettings(configPath, patch, settings = managerConfig) {
   if (!isObject(changes)) invalid('set 必须是对象');
   if (!Array.isArray(inherit)) invalid('inherit 必须是设置名称数组');
   const editable = ['apiUrl', 'positions', 'optInOnly', 'optInPaths', 'retainSessions',
-    'autoInject', 'autoInjectEveryTurns', 'injectTimeoutMs', 'recallOptions'];
+    'autoInject', 'injectTimeoutMs', 'recallOptions'];
   for (const key of Object.keys(changes)) {
     if (!editable.includes(key)) invalid(`不支持的设置：${key}`);
   }
@@ -192,8 +221,7 @@ function saveSettings(configPath, patch, settings = managerConfig) {
   }
 
   const raw = readConfigFile(configPath);
-  const { policy, enhancement } = readEnhancement(settings);
-  const currentRaw = { ...policy, ...raw, ...raw.harnesses?.dsh };
+  const currentRaw = { ...raw, ...raw.harnesses?.dsh };
   const current = resolveSettings(currentRaw, settings);
   const section = { ...raw.harnesses?.dsh };
   const previousSection = JSON.stringify(section);
@@ -241,13 +269,6 @@ function saveSettings(configPath, patch, settings = managerConfig) {
     if (!settings.options.autoInjectModes.includes(changes.autoInject)) invalid('autoInject 不是支持的自动召回方式');
     section.autoInject = changes.autoInject;
   }
-  if (Object.hasOwn(changes, 'autoInjectEveryTurns')) {
-    if (!Number.isInteger(changes.autoInjectEveryTurns) || changes.autoInjectEveryTurns < 0) {
-      invalid('autoInjectEveryTurns 必须是非负整数');
-    }
-    if (enhancement.status !== 'declared' || !enhancement.autoInjectEveryTurns) invalid('未关联声明支持逐轮召回的增强产物');
-    section.autoInjectEveryTurns = changes.autoInjectEveryTurns;
-  }
   if (Object.hasOwn(changes, 'injectTimeoutMs')) {
     if (!Number.isInteger(changes.injectTimeoutMs) || changes.injectTimeoutMs <= 0) invalid('injectTimeoutMs 必须是正整数毫秒数');
     section.injectTimeoutMs = changes.injectTimeoutMs;
@@ -276,24 +297,24 @@ function saveSettings(configPath, patch, settings = managerConfig) {
 }
 
 export async function apply(ctx, config = {}) {
-  let runtime;
+  let tracker = null;
   let agents;
-  ctx.inject(['hindsightRuntime'], (owner) => {
-    owner.effect(() => {
-      runtime = owner.hindsightRuntime;
-      return () => { runtime = undefined; };
-    }, 'hindsight-manager: runtime inspection');
-  });
   ctx.inject(['agents'], (owner) => {
     owner.effect(() => {
       agents = owner.agents;
       return () => { agents = undefined; };
     }, 'hindsight-manager: active agents');
   });
-  const activityReady = registerActivity(ctx, () => runtime);
+  const activityReady = registerActivity(ctx, { onReady(value) { tracker = value; } });
   const settings = { ...managerConfig, ...config };
   const configPath = normalizeDir(settings.configPath);
   const readCurrentSettings = () => readSettings(configPath, settings);
+  const getOfficialSettings = () => dshSettings(configPath, settings);
+  const runUnobserved = (fn) => tracker ? tracker.runUnobserved(fn) : fn();
+  const resolveConnection = (target) => resolveDetailConnection(target, readConfigFile(configPath), settings);
+  const workspaceOverrides = (configured, cwd) => resolveWorkspaceOverrides(configured, cwd, settings.workspaceResolution);
+  registerAutoRecall(ctx, { config: settings.autoRecall, getOfficialSettings, resolveWorkspaceOverrides: workspaceOverrides,
+    resolveConnection, getTracker: () => tracker });
   const requestOptions = () => {
     const { apiToken } = dshSettings(configPath, settings);
     return {
@@ -402,32 +423,107 @@ export async function apply(ctx, config = {}) {
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
       const sessionId = new URLSearchParams(req.url.split('?')[1]).get('sessionId');
       if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' });
-      if (!runtime) {
-        return sendJson(res, 200, {
-          protocolVersion: 1, sessionId, status: 'runtime_unavailable',
-          hooksDisabled: null, runtime: null, effective: null,
-        });
-      }
-      // get() reads the active registry. A historical session is never resumed
-      // merely to inspect it; inspect(undefined) still describes the provider.
-      const inspection = runtime.inspect(agents?.get(sessionId));
+      const agent = agents?.get(sessionId);
+      const observed = agent && tracker ? tracker.inspect(agent.session) : { protocolVersion: 2, status: 'unobserved' };
       sendJson(res, 200, {
-        ...inspection, sessionId,
-        ...(!agents ? { status: 'agent_service_unavailable' } : {}),
+        protocolVersion: 2, sessionId,
+        status: !agents ? 'agent_service_unavailable' : !agent ? 'session_not_active' : observed.status,
+        configured: displayValues(dshSettings(configPath, settings)),
+        officialPackage: readOfficialPackage(settings), observed, autoRecall: settings.autoRecall,
       });
+    });
+
+    register(ACTION_ROUTES.detail, async (req, res) => {
+      if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
+      const params = new URLSearchParams(req.url.split('?')[1]);
+      const sessionId = params.get('sessionId');
+      const kind = params.get('kind');
+      const recordId = params.get('recordId');
+      const referenceId = params.get('referenceId');
+      const resources = { operation: 'operations', memory: 'memories', page: 'pages', document: 'documents' };
+      if (!sessionId || !recordId || !referenceId || !Object.hasOwn(resources, kind)) {
+        return sendJson(res, 400, { error: 'sessionId, kind, recordId and referenceId are required' });
+      }
+      const unavailable = (status, reason) => sendJson(res, status, { status: reason, checkedAt: null });
+      if (!agents) return unavailable(409, 'agent_service_unavailable');
+      // snapshotEvents() is the public read-only session API. get() never
+      // resumes old sessions or initializes a workspace to inspect a record.
+      const agent = agents.get(sessionId);
+      if (!agent) return unavailable(409, 'session_not_active');
+      const events = agent.session.snapshotEvents();
+      let record;
+      let resourceId;
+      if (kind === 'operation') {
+        const batchId = params.get('batchId');
+        if (!batchId) return sendJson(res, 400, { error: 'batchId is required' });
+        record = events.findLast((event) => event.type === WRITEBACK_EVENT && [1, 2].includes(event.data.protocolVersion)
+          && event.data.writebackId === recordId && event.data.batchId === batchId)?.data;
+        if (!record) return unavailable(404, 'record_not_found');
+        if (!record.serverOperationIds.includes(referenceId)) return unavailable(404, 'reference_not_found');
+        resourceId = referenceId;
+      } else {
+        const stageIndex = params.get('stage');
+        if (stageIndex === null || !/^\d+$/.test(stageIndex)) return sendJson(res, 400, { error: 'stage is required' });
+        record = events.findLast((event) => event.type === RECALL_EVENT && [1, 2].includes(event.data.protocolVersion)
+          && event.data.recallId === recordId)?.data;
+        if (!record) return unavailable(404, 'record_not_found');
+        const reference = record.stages[Number(stageIndex)]?.references?.items.find((item) => item.id === referenceId
+          && (kind === 'document' || item.kind === kind));
+        if (!reference) return unavailable(404, 'reference_not_found');
+        resourceId = kind === 'document' ? reference.documentId : reference.id;
+        if (!resourceId) return unavailable(409, 'source_unrecorded');
+      }
+      if (!record.target) return unavailable(409, 'target_unrecorded');
+      const connection = resolveConnection(record.target);
+      if (!connection) return unavailable(409, 'connection_unavailable');
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      req.on('aborted', abort);
+      res.on('close', abort);
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(settings.requestTimeoutMs)]);
+      try {
+        const result = await runUnobserved(async () => {
+          const response = await fetch(`${connection.apiUrl.replace(/\/+$/, '')}/v1/default/banks/${encodeURIComponent(connection.bankId)}/${resources[kind]}/${encodeURIComponent(resourceId)}`, {
+            signal, headers: connection.apiToken ? { Authorization: `Bearer ${connection.apiToken}` } : {},
+          });
+          const checkedAt = new Date().toISOString();
+          if (!response.ok) return { status: response.status === 404 ? 'not_found' : 'failed', checkedAt, httpStatus: response.status };
+          const data = await response.json();
+          const identityKey = kind === 'operation' ? 'operation_id' : 'id';
+          const contentKey = { operation: 'status', memory: 'text', page: 'markdown', document: 'original_text' }[kind];
+          const validContent = isObject(data) && (typeof data[contentKey] === 'string'
+            || (kind === 'document' && data[contentKey] === null));
+          return isObject(data) && data[identityKey] === resourceId && validContent
+            ? { status: 'ok', checkedAt, data }
+            : { status: 'invalid_response', checkedAt };
+
+        });
+        if (controller.signal.aborted) return;
+        sendJson(res, result.status === 'ok' ? 200 : result.status === 'not_found' ? 404 : 502,
+          { ...result, kind, resourceId, target: record.target });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        sendJson(res, signal.reason?.name === 'TimeoutError' ? 504 : 502, {
+          status: 'failed', checkedAt: new Date().toISOString(), kind, resourceId, target: record.target,
+          error: String(error.message).slice(0, settings.errorPreviewChars),
+        });
+      } finally {
+        req.off('aborted', abort);
+        res.off('close', abort);
+      }
     });
 
     register(
       ACTION_ROUTES.test,
       async (req, res) => {
         if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
-        sendJson(res, 200, await probeConnection());
+        sendJson(res, 200, await runUnobserved(probeConnection));
       },
     );
 
     register(ACTION_ROUTES.banks, async (req, res) => {
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
-      sendJson(res, 200, await listBanks());
+      sendJson(res, 200, await runUnobserved(listBanks));
     });
 
     register(

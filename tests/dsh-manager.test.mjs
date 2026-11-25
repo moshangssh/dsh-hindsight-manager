@@ -47,9 +47,10 @@ async function fixture(t, initial, pluginConfig = {}) {
       const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
       req.method = method;
       req.headers = {};
+      req.url = `/plugins/dsh-hindsight-manager/${action}`;
       let status;
       let result;
-      await routes.get(`/plugins/dsh-hindsight-manager/${action}`)(req, {
+      await routes.get(req.url.split('?')[0])(req, {
         writeHead(value) { status = value; },
         end(value) { result = JSON.parse(value); },
       });
@@ -69,7 +70,7 @@ test('the manager loads without a memory runtime and reads inherited official se
     mapPathToBank: { '/tmp': 'shared', '/missing-manager-test-directory': 'missing' },
     harnesses: { dsh: { retainSessions: false } },
   });
-  assert.equal(f.routes.size, 5);
+  assert.equal(f.routes.size, 6);
   assert.equal(f.requests.length, 0);
   const { status, body } = await f.request('state');
   assert.equal(status, 200);
@@ -77,6 +78,7 @@ test('the manager loads without a memory runtime and reads inherited official se
   assert.equal(body.optInOnly, true);
   assert.equal(body.retainSessions, false);
   assert.equal(body.apiTokenConfigured, true);
+  assert.equal(body.officialPackage, null);
   assert.equal(body.apiToken, undefined);
   assert.equal(JSON.stringify(body).includes('test-token'), false);
   assert.deepEqual(body.positions, [
@@ -85,36 +87,65 @@ test('the manager loads without a memory runtime and reads inherited official se
   ]);
 });
 
-function installation(t) {
-  const packagePath = mkdtempSync(join(tmpdir(), 'dsh-manager-package-'));
-  t.after(() => rmSync(packagePath, { recursive: true, force: true }));
-  writeFileSync(join(packagePath, 'package.json'), JSON.stringify(managerConfig.supportedEnhancement.upstream));
-  writeFileSync(join(packagePath, managerConfig.declarationFile), JSON.stringify({
-    ...managerConfig.supportedEnhancement, capabilities: { autoInjectEveryTurns: true },
-  }));
-  writeFileSync(join(packagePath, managerConfig.supportedEnhancement.defaultsFile), JSON.stringify({
-    autoInject: 'recall', autoInjectEveryTurns: 1, injectTimeoutMs: 7000,
-    recallOptions: { types: ['observation', 'world', 'experience'], budget: 'low', max_tokens: 2000 },
-  }));
-  return packagePath;
-}
-
-test('an associated declaration supplies policy defaults and permits frequency editing without importing its runtime', async (t) => {
-  const officialPackagePath = installation(t);
-  const f = await fixture(t, { autoReflect: false }, { officialPackagePath });
+test('installed metadata never enables legacy patched fields or reads a policy file', async (t) => {
+  const officialPackagePath = mkdtempSync(join(tmpdir(), 'dsh-manager-package-'));
+  t.after(() => rmSync(officialPackagePath, { recursive: true, force: true }));
+  writeFileSync(join(officialPackagePath, 'package.json'), JSON.stringify({ name: '@vectorize-io/hindsight-coding-agents', version: '0.8.8' }));
+  writeFileSync(join(officialPackagePath, 'dsh-enhancement.json'), 'invalid old declaration');
+  writeFileSync(join(officialPackagePath, 'dsh-memory.config.json'), 'invalid old policy');
+  const f = await fixture(t, { autoReflect: false, harnesses: { dsh: { autoInjectEveryTurns: 4 } } }, { officialPackagePath });
   const current = (await f.request('state')).body;
-  assert.equal(current.enhancement.status, 'declared');
-  assert.equal(current.enhancement.autoInjectEveryTurns, true);
-  assert.equal(current.autoInject, 'recall');
-  assert.deepEqual(current.sources.autoInject, { layer: 'policy', key: 'autoInject' });
-  assert.equal(current.autoInjectEveryTurns, 1);
-  assert.deepEqual(current.recallOptions.types, ['observation', 'world', 'experience']);
-  const saved = await f.request('save', 'POST', { set: { autoInjectEveryTurns: 0, injectTimeoutMs: 9000 } });
-  assert.equal(saved.body.settings.autoInjectEveryTurns, 0);
-  assert.equal(saved.body.settings.injectTimeoutMs, 9000);
+  assert.equal(current.officialPackage.version, '0.8.8');
+  assert.equal(current.autoInject, 'none');
+  assert.equal(current.legacyFrequency.supported, false);
+  assert.equal(current.autoInjectEveryTurns, 4);
+  assert.equal(current.enhancement, undefined);
+  assert.equal((await f.request('save', 'POST', { set: { autoInjectEveryTurns: 1 } })).status, 400);
   const restored = await f.request('save', 'POST', { inherit: ['autoInjectEveryTurns'] });
-  assert.equal(restored.body.settings.autoInjectEveryTurns, 1);
+  assert.equal(restored.body.settings.autoInjectEveryTurns, undefined);
   assert.equal(f.requests.length, 0);
+});
+
+test('unavailable optional package metadata does not block settings, runtime inspection or saving', async (t) => {
+  for (const problem of ['missing directory', 'invalid JSON']) {
+    for (const action of ['state', 'runtime?sessionId=active', 'save']) {
+      await t.test(`${problem}: ${action}`, async (t) => {
+        const directory = mkdtempSync(join(tmpdir(), 'dsh-manager-package-'));
+        t.after(() => rmSync(directory, { recursive: true, force: true }));
+        const officialPackagePath = problem === 'missing directory' ? join(directory, 'removed') : directory;
+        if (problem === 'invalid JSON') writeFileSync(join(directory, 'package.json'), '{');
+        const f = await fixture(t, { apiUrl: 'http://before.invalid' }, { officialPackagePath });
+        const saving = action === 'save';
+        const response = await f.request(action, saving ? 'POST' : 'GET',
+          saving ? { set: { apiUrl: 'http://after.invalid' } } : undefined);
+        if (saving) {
+          assert.equal(JSON.parse(readFileSync(f.configPath, 'utf8')).harnesses.dsh.apiUrl, 'http://after.invalid');
+        }
+        assert.equal(response.status, 200);
+        const settings = saving ? response.body.settings
+          : action === 'state' ? response.body : response.body.configured;
+        assert.equal(settings.apiUrl, saving ? 'http://after.invalid' : 'http://before.invalid');
+        const metadata = (saving ? response.body.settings : response.body).officialPackage;
+        assert.equal(metadata.status, 'unavailable');
+        assert.equal(metadata.packagePath, officialPackagePath);
+        assert.match(metadata.error, problem === 'missing directory' ? /ENOENT/ : /JSON/);
+        assert.equal(metadata.version, undefined);
+        if (saving) assert.equal(response.body.ok, true);
+        if (action.startsWith('runtime')) assert.equal(response.body.status, 'agent_service_unavailable');
+        assert.equal(f.requests.length, 0);
+      });
+    }
+  }
+});
+
+test('invalid settings still report a failed save when optional package metadata is unavailable', async (t) => {
+  const f = await fixture(t, { apiUrl: 'http://before.invalid' }, { officialPackagePath: '/missing-manager-test-package' });
+  writeFileSync(f.configPath, '{');
+  const response = await f.request('save', 'POST', { set: { apiUrl: 'http://after.invalid' } });
+  assert.equal(response.status, 500);
+  assert.equal(response.body.ok, false);
+  assert.match(response.body.error, /JSON/);
+  assert.equal(readFileSync(f.configPath, 'utf8'), '{');
 });
 
 test('saving updates DSH settings while preserving other harnesses and advanced configuration', async (t) => {
@@ -167,7 +198,7 @@ test('a new installation reads explicit form defaults and writes config only on 
   assert.equal(saved.body.ok, true);
   assert.equal(existsSync(f.configPath), true);
   await f.reload();
-  assert.equal(f.routes.size, 5);
+  assert.equal(f.routes.size, 6);
   assert.equal((await f.request('state')).body.positions[0].bank, 'new');
 });
 
@@ -319,7 +350,7 @@ test('invalid edits report their field or row and never partially write the conf
     [{ set: { apiToken: 'not-editable' } }, /apiToken/],
     [{ set: { retainSessions: 'false' } }, /retainSessions/],
     [{ set: { injectTimeoutMs: 0 } }, /injectTimeoutMs/],
-    [{ set: { autoInjectEveryTurns: 1 } }, /增强/],
+    [{ set: { autoInjectEveryTurns: 1 } }, /autoInjectEveryTurns/],
     [{ set: { autoInject: 'unknown' } }, /autoInject/],
     [{ set: { recallOptions: { budget: 'unlimited' } } }, /budget/],
     [{ set: { recallOptions: { types: [false] } } }, /types/],
@@ -391,30 +422,6 @@ test('restoring connection inheritance removes all three connection fields and k
   assert.equal(current.apiTokenConfigured, true);
   assert.deepEqual(JSON.parse(readFileSync(f.configPath, 'utf8')).harnesses.dsh, { apiToken: 'test-token' });
   for (const key of ['apiUrl', 'apiPort', 'serverMode']) assert.equal(current.overrides[key], false);
-});
-
-test('missing or mismatched declarations keep ordinary settings available while exposing association problems', async (t) => {
-  const officialPackagePath = installation(t);
-  const declarationPath = join(officialPackagePath, managerConfig.declarationFile);
-  const declaration = readFileSync(declarationPath, 'utf8');
-  const f = await fixture(t, { harnesses: { dsh: { autoInjectEveryTurns: 4 } } }, { officialPackagePath });
-  rmSync(declarationPath);
-  let current = (await f.request('state')).body;
-  assert.equal(current.enhancement.status, 'undeclared');
-  assert.equal(current.autoInjectEveryTurns, 4);
-  assert.equal(current.autoInject, 'reflect');
-  assert.equal((await f.request('save', 'POST', { set: { autoInjectEveryTurns: 1 } })).status, 400);
-  assert.equal((await f.request('save', 'POST', { inherit: ['autoInjectEveryTurns'] })).status, 200);
-  writeFileSync(declarationPath, declaration);
-  writeFileSync(join(officialPackagePath, 'package.json'), JSON.stringify({ ...managerConfig.supportedEnhancement.upstream, version: 'unmatched-version' }));
-  current = (await f.request('state')).body;
-  assert.equal(current.enhancement.status, 'error');
-  assert.match(current.enhancement.error, /不一致/);
-  const saved = await f.request('save', 'POST', { set: { autoInject: 'none', retainSessions: false } });
-  assert.equal(saved.status, 200);
-  assert.equal(saved.body.settings.autoInject, 'none');
-  assert.equal(saved.body.settings.retainSessions, false);
-  assert.equal(saved.body.settings.enhancement.status, 'error');
 });
 
 test('unrecognized existing control values remain visible and survive editing unrelated settings', async (t) => {

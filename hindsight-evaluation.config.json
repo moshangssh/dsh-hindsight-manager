@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "runtime": {
+    "nodeCommand": null,
+    "hostPackageJson": null,
+    "cordisConfigPath": null,
+    "nativeCodingAgentConfigPath": null,
+    "profileLabel": null,
+    "expectedDshVersion": "0.2.2-rc.1"
+  },
+  "bank": {
+    "apiUrl": null,
+    "bankId": null,
+    "datasetDescription": null,
+    "preparedAt": null,
+    "preparationEvidence": [],
+    "mutationControlNotes": null
+  },
+  "model": {
+    "provider": null,
+    "model": null
+  },
+  "hindsight": {
+    "serverMode": "self-hosted",
+    "retainSessions": false,
+    "autoSeed": false,
+    "autoUpdate": false,
+    "codebaseSurvey": false,
+    "manageBankConfig": false,
+    "dynamicBankId": false,
+    "optInOnly": false,
+    "autoInject": "recall",
+    "injectTimeoutMs": 7000,
+    "recallOptions": {
+      "types": ["observation", "world", "experience"],
+      "budget": "low",
+      "max_tokens": 2000
+    }
+  },
+  "groups": [
+    { "id": "current", "label": "当前基线", "overrides": {} },
+    { "id": "automatic-body-off", "label": "关闭自动正文", "overrides": { "autoInject": "none" } }
+  ],
+  "tasks": [],
+  "groupOrder": ["current", "automatic-body-off"],
+  "repetitions": 1,
+  "taskTimeoutMs": 600000,
+  "workerTimeoutMs": 660000,
+  "acceptanceTimeoutMs": 120000,
+  "outputDirectory": null
+}

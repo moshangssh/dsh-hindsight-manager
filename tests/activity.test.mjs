@@ -1,460 +1,358 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { Duplex } from 'node:stream';
-import { once } from 'node:events';
-import { spawn } from 'node:child_process';
-import { registerHooks } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
-import { ACTIVITY_EVENT, RECALL_EVENT, createActivityTracker, registerActivity } from '../activity.js';
-import { hostModule, hostUrl } from './host-modules.mjs';
+import { gzipSync } from 'node:zlib';
+import { ACTIVITY_EVENT, RECALL_EVENT, WRITEBACK_EVENT, SUBMISSION_EVENT, createActivityTracker } from '../activity.js';
+import activityConfig from '../activity.config.json' with { type: 'json' };
+import { hostModule } from './host-modules.mjs';
 const { Context } = await hostModule('@deepseek-ai/cordis');
-const { Agent } = await hostModule('undici');
+const { Agent, fetch: undiciFetch } = await hostModule('undici');
 
-function session() {
-  const events = [{ type: 'turn/start', seq: 0, data: { turn: 1 } }];
-  return { events, snapshotEvents: () => events };
+function session(id = 'owner') {
+  const events = [{ type: 'turn/start', seq: 0, data: { turn: 1 } }, { type: 'step/start', seq: 1, data: { turn: 1, step: 1 } }];
+  return { header: { id }, events, snapshotEvents: () => events };
 }
-
-function tracker(t, getRuntime) {
-  const activity = createActivityTracker((owner, type, data) => owner.events.push({ type, data, seq: owner.events.length }), getRuntime);
+function tracker(t) {
+  const activity = createActivityTracker((owner, type, data) => owner.events.push({ type, data: structuredClone(data), seq: owner.events.length }));
   t.after(() => activity.dispose());
   return activity;
 }
-
 function lifecycle(activity) {
   const ctx = new Context();
   ctx.on('internal/dispatch', activity.observeDispatch);
   return ctx;
 }
+function records(owner, type) { return owner.events.filter((event) => event.type === type).map((event) => event.data); }
+function latest(owner, type, key) { return [...new Map(records(owner, type).map((data) => [data[key], data])).values()]; }
+function operations(owner) { return records(owner, ACTIVITY_EVENT).filter((data) => data.operation).reduce((map, data) => map.set(data.operation.id, data), new Map()); }
+const run = (ctx, owner, turn = 1, step = 1) => ctx.waterfall('agent/pre-step', { agent: { session: owner }, turn, step }, () => {});
 
-function observeTurn(activity, owner, turn) {
-  lifecycle(activity).waterfall('agent/pre-step', { agent: { session: owner }, turn }, () => {});
-}
-
-function operations(owner) {
-  const items = new Map();
-  for (const event of owner.events) {
-    if (event.type === ACTIVITY_EVENT && event.data.operation) items.set(event.data.operation.id, { turn: event.data.ownerTurn, operation: event.data.operation });
-  }
-  return [...items.values()];
-}
-
+// Real HTTP bytes through Undici's parser and diagnostics. No diagnostics events
+// are fabricated and no global fetch/dispatcher is replaced.
 async function server(t, handler) {
-  const url = 'http://hindsight.test';
-  // Real Undici parsing and diagnostic events, using a byte-stream transport
-  // instead of opening a listening socket. No external service is needed.
   const dispatcher = new Agent({ connect(_options, connected) {
-    let request = '';
+    let incoming = Buffer.alloc(0);
     let delivered = false;
-    const socket = new Duplex({
-      read() {},
-      write(chunk, _encoding, done) {
-        request += chunk.toString();
-        const end = request.indexOf('\r\n\r\n');
-        const length = Number(/content-length: (\d+)/i.exec(request)?.[1] ?? 0);
-        if (!delivered && end !== -1 && request.length >= end + 4 + length) {
+    const socket = new Duplex({ read() {}, write(chunk, _encoding, done) {
+      incoming = Buffer.concat([incoming, chunk]);
+      const end = incoming.indexOf('\r\n\r\n');
+      if (end !== -1) {
+        const headers = incoming.subarray(0, end).toString();
+        const length = Number(/content-length: (\d+)/i.exec(headers)?.[1] ?? 0);
+        if (!delivered && incoming.length >= end + 4 + length) {
           delivered = true;
-          const [method, path] = request.split(' ');
-          let status = 200;
-          handler({ method, url: path }, {
-            writeHead(code) { status = code; },
-            end(body) {
-              socket.push(`HTTP/1.1 ${status} Response\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+          const [method, url] = headers.split(' ');
+          handler({ method, url, headers, body: incoming.subarray(end + 4).toString() }, {
+            end(body, { status = 200, headers: custom = {}, split } = {}) {
+              const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
+              socket.push(`HTTP/1.1 ${status} Response\r\nContent-Length: ${bytes.length}\r\nConnection: close\r\n${Object.entries(custom).map(([key, value]) => `${key}: ${value}\r\n`).join('')}\r\n`);
+              if (split) { socket.push(bytes.subarray(0, split)); setImmediate(() => socket.push(bytes.subarray(split))); }
+              else socket.push(bytes);
+            },
+            partial(body) {
+              socket.push(`HTTP/1.1 200 OK\r\nContent-Length: 2000\r\nConnection: close\r\n\r\n${body}`);
             },
           });
         }
-        done();
-      },
-    });
+      }
+      done();
+    } });
     socket.setNoDelay = socket.setKeepAlive = socket.ref = socket.unref = () => socket;
     queueMicrotask(() => connected(null, socket));
   } });
   t.after(() => dispatcher.destroy());
-  return { url, fetch: (path, options) => fetch(path, { ...options, dispatcher }) };
+  return (path, options) => undiciFetch(`http://hindsight.test${path}`, { ...options, dispatcher });
 }
+const post = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer secret-token' }, body: JSON.stringify(body) });
 
-test('tools record start/result, preserve errors and do not duplicate their HTTP requests', async (t) => {
+test('real concurrent requests preserve session/turn, server receipt IDs and actual request parameters', async (t) => {
   const activity = tracker(t);
-  const owner = session();
-  const { url, fetch } = await server(t, (_req, res) => res.end('{}'));
-  const value = await activity.tool(owner, 'hindsight_read_page', async () => {
-    assert.equal(operations(owner)[0].operation.status, 'running');
-    await (await fetch(`${url}/v1/default/banks/test/pages/a`)).text();
-    await (await fetch(`${url}/hindsight/v1/default/banks/test/pages/b`)).text();
-    return 'private memory';
+  const a = session('a');
+  const b = session('b');
+  const arrived = Promise.withResolvers();
+  const calls = [];
+  const fetch = await server(t, (req, res) => {
+    calls.push(req);
+    if (req.url.endsWith('/memories')) arrived.resolve(res);
+    else res.end(JSON.stringify({ results: [{ id: 'fact-b', text: 'private retrieved text', document_id: 'doc-b', chunk_id: 'chunk-b' }, { id: 'empty', text: '  ' }, { text: 'missing id' }] }));
   });
-  assert.equal(value, 'private memory');
-  assert.equal(operations(owner).length, 1);
-  assert.equal(operations(owner)[0].operation.status, 'completed');
-  const failure = new Error('upstream failed');
-  await assert.rejects(activity.tool(owner, 'hindsight_reflect', async () => { throw failure; }), (error) => error === failure);
-  await activity.tool(owner, 'hindsight_ingest_document', async () => 'accepted');
-  const normalizedError = { isError: true, error: { code: 'TOOL_FAILED' }, content: [] };
-  assert.equal(await activity.tool(owner, 'hindsight_diagnose', async () => normalizedError), normalizedError);
-  assert.deepEqual(operations(owner).map(({ operation }) => operation.status), ['completed', 'failed', 'submitted', 'failed']);
-  assert.ok(!JSON.stringify(owner.events).includes('private memory'));
+  const ctx = lifecycle(activity);
+  let pending;
+  ctx.on('agent/turn-stopping', () => {
+    pending = fetch('/prefix/v1/default/banks/a/memories', post({ operation_id: 'request-id-is-not-a-receipt', items: [{ content: 'private retained text' }] })).then((res) => res.json());
+  });
+  await ctx.serial('agent/turn-stopping', { agent: { session: a }, turn: 1, step: 1 });
+  const response = await arrived.promise;
+  a.events.push({ type: 'turn/start', seq: a.events.length, data: { turn: 2 } });
+  ctx.on('agent/pre-step', async () => (await fetch('/prefix/v1/default/banks/b/memories/recall', post({ query: 'private question', budget: 'high', max_tokens: 3500, types: ['world'] }))).json());
+  await run(ctx, b);
+  response.end('{"operation_id":"server-a","operation_ids":["server-a","server-b"]}');
+  assert.deepEqual(await pending, { operation_id: 'server-a', operation_ids: ['server-a', 'server-b'] });
+  await activity.flush();
+  const [write] = latest(a, WRITEBACK_EVENT, 'batchId');
+  assert.deepEqual([write.ownerTurn, write.status, write.serverOperationIds], [1, 'submitted', ['server-a', 'server-b']]);
+  assert.deepEqual(write.target, { apiUrl: 'http://hindsight.test/prefix', bankId: 'a' });
+  const [recall] = latest(b, RECALL_EVENT, 'recallId');
+  assert.equal(recall.protocolVersion, 2);
+  assert.equal(recall.stages[0].result.count, 2);
+  assert.deepEqual(recall.stages[0].references, { status: 'recorded', items: [{ kind: 'memory', id: 'fact-b', documentId: 'doc-b', chunkId: 'chunk-b' }], missingIds: 1 });
+  assert.deepEqual(activity.inspect(b).request.parameters, { budget: 'high', max_tokens: 3500, types: ['world'] });
+  assert.equal(recall.bodyPresent, null);
+  assert.equal(records(b, WRITEBACK_EVENT).length, 0);
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(JSON.stringify([...a.events, ...b.events]), /private |secret-token|request-id-is-not-a-receipt/);
 });
 
-test('bank requests under proxy prefixes retain their actions and exclude unrelated paths', async (t) => {
+test('tools retain one activity while their actual HTTP requests yield references and receipts', async (t) => {
   const activity = tracker(t);
   const owner = session();
-  const { url, fetch } = await server(t, (_req, res) => res.end('{}'));
+  const fetch = await server(t, (req, res) => res.end(req.method === 'POST' ? '{"operation_id":"tool-write"}' : '{"id":"p1","body":"private page"}'));
+  const result = await activity.tool(owner, 'hindsight_read_page', async () => {
+    assert.equal([...operations(owner).values()][0].operation.status, 'running');
+    return (await fetch('/v1/default/banks/b/pages/p1')).json();
+  });
+  assert.equal(result.body, 'private page');
+  await activity.tool(owner, 'hindsight_ingest_document', async () => (await fetch('/v1/default/banks/b/memories', post({}))).json());
+  await activity.flush();
+  assert.deepEqual([...operations(owner).values()].map((data) => data.operation.status), ['completed', 'submitted']);
+  assert.deepEqual(latest(owner, RECALL_EVENT, 'recallId')[0].stages[0].references.items, [{ kind: 'page', id: 'p1' }]);
+  assert.equal(latest(owner, WRITEBACK_EVENT, 'batchId')[0].serverOperationIds[0], 'tool-write');
+  const error = new Error('tool failed');
+  await assert.rejects(activity.tool(owner, 'hindsight_reflect', () => { throw error; }), (value) => value === error);
+  assert.equal([...operations(owner).values()].at(-1).operation.status, 'failed');
+});
+
+test('HTTP attempts stay independent; page directories are not retrieved references and reflect does not invent evidence', async (t) => {
+  const activity = tracker(t);
+  const owner = session();
+  let reflectAttempt = 0;
+  const fetch = await server(t, (req, res) => {
+    if (req.url.endsWith('/reflect')) res.end(++reflectAttempt === 1 ? '{}' : '{"text":"answer"}', { status: reflectAttempt === 1 ? 503 : 200 });
+    else if (req.url.endsWith('/pages/search')) res.end('{"results":[{"id":"p2","name":"name","snippet":"body"}]}');
+    else res.end('{"items":[{"id":"directory-only"}]}');
+  });
   const ctx = lifecycle(activity);
   ctx.on('agent/pre-step', async () => {
-    for (const [method, path] of [
-      ['POST', '/v1/default/banks/root/memories/recall'],
-      ['POST', '/hindsight/v1/default/banks/single/memories/recall?budget=low'],
-      ['GET', '/team/hindsight/v1/default/banks/nested/pages?limit=1'],
-      ['GET', '/hindsight/v1/default/banks/single/new-resource'],
-      ['GET', '/hindsight/v1/default/banks/single/operations'],
-      ['POST', '/v1/chat/completions'],
-      ['POST', '/hindsight/reflect'],
-      ['GET', '/hindsight/v1/default/bankshop/a/pages'],
-      ['GET', '/hindsight/not-v1/default/banks/a/pages'],
-    ]) {
-      await (await fetch(`${url}${path}`, { method })).text();
-    }
+    for (const path of ['/reflect', '/reflect', '/pages/search']) await (await fetch(`/v1/default/banks/b${path}`, post({ query: 'goal' }))).text();
+    await (await fetch('/v1/default/banks/b/pages/tree')).text();
   });
-  ctx.on('agent/turn-stopping', async () => {
-    await (await fetch(`${url}/team/hindsight/v1/default/banks/nested/memories?async=true`, { method: 'POST' })).text();
-  });
-  await ctx.waterfall('agent/pre-step', { agent: { session: owner }, turn: 1 }, () => {});
-  await ctx.serial('agent/turn-stopping', { agent: { session: owner }, turn: 1 });
-  assert.deepEqual(operations(owner).map(({ turn, operation }) => [turn, operation.action, operation.status]), [
-    [1, 'autoRecall', 'completed'],
-    [1, 'autoRecall', 'completed'],
-    [1, 'autoPages', 'completed'],
-    [1, 'memoryService', 'completed'],
-    [1, 'syncStatus', 'completed'],
-    [1, 'writeBack', 'submitted'],
-  ]);
+  await run(ctx, owner);
+  await activity.flush();
+  const recalls = latest(owner, RECALL_EVENT, 'recallId');
+  assert.deepEqual(recalls.map((record) => [record.requestedMode, record.status]), [['reflect', 'failed'], ['reflect', 'completed'], ['pages', 'completed']]);
+  assert.equal(recalls[1].stages[0].references.status, 'unavailable');
+  assert.equal(recalls[2].stages[0].references.items[0].id, 'p2');
+  assert.deepEqual([...operations(owner).values()].map((record) => record.operation.action), ['autoPages']);
+  assert.doesNotMatch(JSON.stringify(recalls), /directory-only|fallback|cached_decision/);
 });
 
-test('background requests keep their originating turn and session, even after turn/end', async (t) => {
+test('gzip and split UTF-8 byte streams are observed without consuming or modifying the caller response', async (t) => {
   const activity = tracker(t);
-  const a = session();
-  const b = session();
-  let releaseWrite;
-  const writeArrived = Promise.withResolvers();
-  const { url, fetch } = await server(t, (req, res) => {
-    if (req.method === 'POST' && req.url.endsWith('/memories')) {
-      releaseWrite = () => res.end('{"operation_id":"queued"}');
-      writeArrived.resolve();
-    } else res.end('{}');
-  });
-  let pending;
+  const owner = session();
+  const payload = JSON.stringify({ results: [{ id: '记忆😀', text: '正文' }] });
+  const fetch = await server(t, (req, res) => req.url.includes('/gzip/')
+    ? res.end(gzipSync(payload), { headers: { 'Content-Encoding': 'gzip' }, split: 8 })
+    : res.end(payload, { split: Buffer.from(payload).indexOf(Buffer.from('记')) + 1 }));
   const ctx = lifecycle(activity);
-  ctx.on('agent/turn-stopping', () => {
-    pending = fetch(`${url}/v1/default/banks/a/memories`, { method: 'POST', body: '{}' }).then((res) => res.text());
+  ctx.on('agent/pre-step', async () => {
+    for (const bank of ['gzip', 'utf8']) assert.equal(await (await fetch(`/v1/default/banks/${bank}/memories/recall`, post({ query: '中文' }))).text(), payload);
   });
-  await ctx.serial('agent/turn-stopping', { agent: { session: a }, turn: 1 });
-  await writeArrived.promise;
-  a.events.push({ type: 'turn/end', seq: a.events.length, data: { turn: 1 } });
-  a.events.push({ type: 'turn/start', seq: a.events.length, data: { turn: 2 } });
-  ctx.on('agent/pre-step', async (_payload, next) => {
-    await next();
-    await (await fetch(`${url}/v1/default/banks/b/memories/recall`, { method: 'POST' })).text();
-  });
-  await ctx.waterfall('agent/pre-step', { agent: { session: b }, turn: 1 }, async () => {
-    // Non-Hindsight traffic in the same lifecycle must not be counted.
-    await (await fetch(`${url}/unrelated`)).text();
-  });
-  releaseWrite();
-  await pending;
-  assert.deepEqual(operations(a).map(({ turn, operation }) => [turn, operation.action, operation.status]), [[1, 'writeBack', 'submitted']]);
-  assert.deepEqual(operations(b).map(({ turn, operation }) => [turn, operation.action, operation.status]), [[1, 'autoRecall', 'completed']]);
+  await run(ctx, owner);
+  await activity.flush();
+  assert.deepEqual(latest(owner, RECALL_EVENT, 'recallId').map((record) => record.stages[0].references.items[0].id), ['记忆😀', '记忆😀']);
 });
 
-test('body query scope suppresses only its HTTP activity across concurrent sessions and leaves directories, tools and writeback visible', async (t) => {
-  const bodyScope = new AsyncLocalStorage();
-  let runtime = { queryScope: () => bodyScope.getStore() };
-  const activity = tracker(t, () => runtime);
-  const a = session();
-  const b = session();
-  const arrived = Promise.withResolvers();
-  const requests = [];
-  const { url, fetch } = await server(t, (req, res) => {
-    requests.push(req);
-    if (req.url.endsWith('/a/reflect')) arrived.resolve(res);
+test('truncation, invalid JSON, absent receipts and cancelled responses remain explicitly unknown', async (t) => {
+  const activity = tracker(t);
+  const owner = session();
+  const partial = Promise.withResolvers();
+  const fetch = await server(t, (req, res) => {
+    if (req.url.includes('/cancel/')) { res.partial('{"operation_id":"not-complete'); partial.resolve(); }
+    else if (req.url.includes('/large/')) res.end(JSON.stringify({ operation_id: 'unobserved', padding: 'x'.repeat(activityConfig.observation.maxResponseBytes) }));
+    else if (req.url.includes('/invalid/')) res.end('bad json');
     else res.end('{}');
   });
   const ctx = lifecycle(activity);
-  ctx.on('agent/pre-step', async ({ agent }) => {
-    if (agent.session === a) {
-      await bodyScope.run({ sessionId: 'a', ownerTurn: 1, recallId: 'recall-a' }, async () => {
-        await (await fetch(`${url}/v1/default/banks/a/reflect`, { method: 'POST' })).text();
-        await (await fetch(`${url}/v1/default/banks/a/pages/search`)).text();
-        await (await fetch(`${url}/hindsight/v1/default/banks/a/memories/recall`, { method: 'POST' })).text();
-      });
-      await (await fetch(`${url}/v1/default/banks/a/pages/tree`)).text();
-    } else {
-      // This directory request happens while another session's body query waits.
-      await (await fetch(`${url}/v1/default/banks/b/pages/tree`)).text();
-      await bodyScope.run({ sessionId: 'b', ownerTurn: 1, recallId: 'recall-b' }, async () => {
-        await (await fetch(`${url}/v1/default/banks/b/memories/recall`, { method: 'POST' })).text();
-      });
-    }
-  });
-  const pendingA = ctx.waterfall('agent/pre-step', { agent: { session: a }, turn: 1 }, () => {});
-  const response = await arrived.promise;
-  await ctx.waterfall('agent/pre-step', { agent: { session: b }, turn: 1 }, () => {});
-  response.end('{}');
-  await pendingA;
-  await activity.tool(a, 'hindsight_read_page', async () => {
-    await (await fetch(`${url}/v1/default/banks/a/pages/manual`)).text();
-    return { isError: false };
-  });
   ctx.on('agent/turn-stopping', async () => {
-    await (await fetch(`${url}/v1/default/banks/a/memories`, { method: 'POST' })).text();
+    for (const bank of ['large', 'invalid', 'missing']) await (await fetch(`/v1/default/banks/${bank}/memories`, post({ operation_id: 'not-a-receipt' }))).text();
+    const controller = new AbortController();
+    const response = fetch('/v1/default/banks/cancel/memories', { ...post({}), signal: controller.signal }).then((res) => res.text());
+    await partial.promise;
+    controller.abort();
+    await assert.rejects(response);
   });
-  await ctx.serial('agent/turn-stopping', { agent: { session: a }, turn: 1 });
-  assert.deepEqual(operations(a).map(({ operation }) => [operation.action, operation.status]), [
-    ['autoPages', 'completed'], ['readPage', 'completed'], ['writeBack', 'submitted'],
-  ]);
-  assert.deepEqual(operations(b).map(({ operation }) => [operation.action, operation.status]), [['autoPages', 'completed']]);
-  assert.equal(requests.length, 8, 'observation does not issue additional requests');
-
-  runtime = undefined;
-  const absentCtx = lifecycle(activity);
-  absentCtx.on('agent/pre-step', async () => {
-    await bodyScope.run({ sessionId: 'a', ownerTurn: 2, recallId: 'old-scope' }, async () => {
-      await (await fetch(`${url}/v1/default/banks/a/memories/recall`, { method: 'POST' })).text();
-    });
-  });
-  await absentCtx.waterfall('agent/pre-step', { agent: { session: a }, turn: 2 }, () => {});
-  assert.deepEqual(operations(a).at(-1).turn, 2);
-  assert.equal(operations(a).at(-1).operation.action, 'autoRecall', 'an unavailable provider retains legacy HTTP observations');
+  await ctx.serial('agent/turn-stopping', { agent: { session: owner }, turn: 1, step: 1 });
+  await activity.flush();
+  const writes = latest(owner, WRITEBACK_EVENT, 'batchId');
+  assert.deepEqual(writes.map((record) => record.status), ['failed', 'failed', 'receipt_missing', 'cancelled']);
+  assert.deepEqual(writes.map((record) => record.errorKind), ['body_limit', 'invalid_json', null, 'cancelled']);
+  assert.ok(writes.every((record) => record.serverOperationIds.length === 0));
 });
 
-test('in-flight body requests keep their original provider across unload and replacement while directory and writeback remain visible', async (t) => {
-  const sessionUrl = hostUrl('@deepseek-ai/dsh-session');
-  const resolver = registerHooks({ resolve(name, context, next) {
-    return name === '@deepseek-ai/dsh-session' ? { url: sessionUrl, shortCircuit: true } : next(name, context);
-  } });
-  t.after(() => resolver.deregister());
-  const { Session } = await hostModule('@deepseek-ai/dsh-session');
-  const ctx = new Context();
-  ctx.provide('agents', {});
-  ctx.provide('tools', {});
-  let runtime;
-  const manager = await ctx.plugin({ name: 'inflight-observer', async apply(owner) {
-    owner.inject(['hindsightRuntime'], (active) => active.effect(() => {
-      runtime = active.hindsightRuntime;
-      return () => { runtime = undefined; };
-    }));
-    await registerActivity(owner, () => runtime);
-  } });
-  t.after(() => manager.dispose());
-  const paused = Promise.withResolvers();
-  const resumeWithoutProvider = Promise.withResolvers();
-  const afterUnloadedRequest = Promise.withResolvers();
-  const resumeWithReplacement = Promise.withResolvers();
-  const paths = [];
-  const { url, fetch } = await server(t, (req, res) => { paths.push(req.url); res.end('{}'); });
-  const original = await ctx.plugin({ name: 'inflight-original-runtime', apply(owner) {
-    const bodyScope = new AsyncLocalStorage();
-    owner.provide('hindsightRuntime', { queryScope: () => bodyScope.getStore() });
-    owner.on('agent/pre-step', async ({ agent, turn }) => {
-      await bodyScope.run({ sessionId: agent.session.header.id, ownerTurn: turn, recallId: 'original-recall' }, async () => {
-        paused.resolve();
-        await resumeWithoutProvider.promise;
-        await (await fetch(`${url}/v1/default/banks/a/pages/search`)).text();
-        afterUnloadedRequest.resolve();
-        await resumeWithReplacement.promise;
-        await (await fetch(`${url}/v1/default/banks/a/memories/recall`, { method: 'POST' })).text();
-      });
-      await (await fetch(`${url}/v1/default/banks/a/pages/tree`)).text();
-      owner.emit('hindsight/observation', { agent, record: {
-        protocolVersion: 1, turn: null, ownerTurn: turn, recallId: 'original-recall', status: 'completed',
-      } });
-    });
-  } });
-  t.after(() => original.dispose());
-  const a = Session.create('inflight-original-session');
-  a.append('turn/start', { turn: 1 });
-  const pending = ctx.waterfall('agent/pre-step', { agent: { session: a }, turn: 1 }, () => {});
-  await paused.promise;
-  await original.dispose();
-  assert.equal(runtime, undefined);
-  resumeWithoutProvider.resolve();
-  await afterUnloadedRequest.promise;
-  const replacement = await ctx.plugin({ name: 'inflight-replacement-runtime', apply(owner) {
-    const bodyScope = new AsyncLocalStorage();
-    owner.provide('hindsightRuntime', { queryScope: () => bodyScope.getStore() });
-    owner.on('agent/pre-step', async ({ agent, turn }) => {
-      await bodyScope.run({ sessionId: agent.session.header.id, ownerTurn: turn, recallId: 'replacement-recall' }, async () => {
-        await (await fetch(`${url}/v1/default/banks/b/memories/recall`, { method: 'POST' })).text();
-      });
-      owner.emit('hindsight/observation', { agent, record: {
-        protocolVersion: 1, turn: null, ownerTurn: turn, recallId: 'replacement-recall', status: 'completed',
-      } });
-    });
-    owner.on('agent/turn-stopping', async () => {
-      await (await fetch(`${url}/v1/default/banks/a/memories`, { method: 'POST' })).text();
-    });
-  } });
-  t.after(() => replacement.dispose());
-  resumeWithReplacement.resolve();
-  await pending;
-  const b = Session.create('inflight-replacement-session');
-  b.append('turn/start', { turn: 1 });
-  await ctx.waterfall('agent/pre-step', { agent: { session: b }, turn: 1 }, () => {});
-  await ctx.serial('agent/turn-stopping', { agent: { session: a }, turn: 1 });
-  assert.deepEqual(operations({ events: a.snapshotEvents() }).map(({ operation }) => [operation.action, operation.status]), [
-    ['autoPages', 'completed'], ['writeBack', 'submitted'],
-  ]);
-  assert.deepEqual(operations({ events: b.snapshotEvents() }), []);
-  assert.deepEqual(a.snapshotEvents().filter((event) => event.type === RECALL_EVENT).map((event) => event.data.recallId), ['original-recall']);
-  assert.deepEqual(b.snapshotEvents().filter((event) => event.type === RECALL_EVENT).map((event) => event.data.recallId), ['replacement-recall']);
-  assert.equal(paths.length, 5, 'only the existing retrieval, directory and writeback requests execute');
-});
-
-test('HTTP failure and aborted responses are visible, ordinary traffic is ignored', async (t) => {
+test('details run outside observation and unrelated requests do not replace the last observed target', async (t) => {
   const activity = tracker(t);
   const owner = session();
-  const pendingRequest = Promise.withResolvers();
-  const { url, fetch } = await server(t, (req, res) => {
-    if (req.url.endsWith('/reflect')) { pendingRequest.resolve(); return; }
-    res.writeHead(503);
-    res.end('{}');
-  });
-  await (await fetch(`${url}/v1/default/banks/outside/pages`)).text();
+  const fetch = await server(t, (_req, res) => res.end('{"results":[]}'));
   const ctx = lifecycle(activity);
   ctx.on('agent/pre-step', async () => {
-    await (await fetch(`${url}/v1/default/banks/a/pages`)).text();
-    const controller = new AbortController();
-    const request = fetch(`${url}/v1/default/banks/a/reflect`, { method: 'POST', signal: controller.signal });
-    await pendingRequest.promise;
-    controller.abort();
-    await assert.rejects(request, { name: 'AbortError' });
+    await (await fetch('/v1/default/banks/real/memories/recall', post({ query: 'goal' }))).text();
+    await activity.runUnobserved(async () => (await fetch('/v1/default/banks/detail/pages/a')).text());
+    await (await fetch('/v1/chat/completions', post({}))).text();
   });
-  await ctx.waterfall('agent/pre-step', { agent: { session: owner }, turn: 1 }, () => {});
-  assert.deepEqual(operations(owner).map(({ operation }) => operation.status), ['failed', 'failed']);
+  await run(ctx, owner);
+  await activity.flush();
+  assert.deepEqual(activity.getTarget(owner), { apiUrl: 'http://hindsight.test', bankId: 'real' });
+  assert.equal(latest(owner, RECALL_EVENT, 'recallId').length, 1);
+  assert.equal(operations(owner).size, 0);
+  assert.equal(activity.inspect(session('unknown')).status, 'unobserved');
 });
 
-test('startup work is attached to the first observed turn; a spawned sync is submitted, not completed', async (t) => {
+test('malformed real responses and explicit retain rejection never become successful evidence', async (t) => {
   const activity = tracker(t);
   const owner = session();
-  const { url, fetch } = await server(t, (_req, res) => res.end('{}'));
-  const directory = await mkdtemp(join(tmpdir(), 'hindsight-activity-'));
-  t.after(() => rm(directory, { recursive: true }));
-  const script = join(directory, 'deepen.js');
-  await writeFile(script, '');
+  const payloads = [
+    { results: [null] }, { results: [{ text: 17 }] }, null,
+    { success: false, operation_id: 'rejected' }, { operation_id: 3 }, { operation_ids: 'invalid' },
+  ];
+  let index = 0;
+  const fetch = await server(t, (_req, res) => res.end(JSON.stringify(payloads[index++])));
   const ctx = lifecycle(activity);
-  ctx.on('agent/created', async () => {
-    await (await fetch(`${url}/v1/default/banks/startup/pages`)).text();
-    const child = spawn(process.execPath, [script]);
-    await once(child, 'exit');
+  ctx.on('agent/pre-step', async () => {
+    for (let i = 0; i < 3; i++) await (await fetch('/v1/default/banks/b/memories/recall', post({}))).text();
+    for (let i = 0; i < 3; i++) await (await fetch('/v1/default/banks/b/memories', post({}))).text();
   });
-  await ctx.serial('agent/created', { agent: { session: owner }, source: 'startup' });
-  assert.equal(operations(owner).length, 0);
-  observeTurn(activity, owner, 1);
-  assert.deepEqual(operations(owner).map(({ turn, operation }) => [turn, operation.action, operation.status]), [
-    [1, 'autoPages', 'completed'],
-    [1, 'syncMemory', 'submitted'],
-  ]);
+  await run(ctx, owner);
+  await activity.flush();
+  assert.ok(latest(owner, RECALL_EVENT, 'recallId').every((record) => record.status === 'failed'
+    && record.stages[0].errorKind === 'response_shape_unknown' && record.stages[0].references.status === 'unavailable'));
+  const writes = latest(owner, WRITEBACK_EVENT, 'batchId');
+  assert.deepEqual(writes.map((record) => record.errorKind), ['retain_rejected', 'receipt_shape_unknown', 'receipt_shape_unknown']);
+  assert.ok(writes.every((record) => record.status === 'failed' && record.serverOperationIds.length === 0));
+  assert.equal(activity.hasBodyRequest(owner, 1, 1), true);
+  assert.equal(activity.hasBodyRequest(owner, 2, 1), false);
 });
 
-test('startup HTTP on resume stays on the first new turn when it finishes in a later turn', async (t) => {
+test('malformed encoded bank identifiers are ignored without changing caller HTTP behavior', async (t) => {
   const activity = tracker(t);
   const owner = session();
-  owner.events.push({ type: 'turn/end', seq: owner.events.length, data: { turn: 1 } });
-  const arrived = Promise.withResolvers();
-  const { url, fetch } = await server(t, (_req, res) => arrived.resolve(res));
-  let pending;
+  const fetch = await server(t, (_req, res) => res.end('{"results":[]}'));
   const ctx = lifecycle(activity);
-  ctx.on('agent/created', () => {
-    pending = fetch(`${url}/v1/default/banks/resumed/pages`).then((res) => res.text());
+  ctx.on('agent/pre-step', async () => {
+    assert.deepEqual(await (await fetch('/v1/default/banks/invalid%/memories/recall', post({}))).json(), { results: [] });
   });
+  await run(ctx, owner);
+  await activity.flush();
+  assert.equal(records(owner, RECALL_EVENT).length, 0);
+  assert.equal(activity.getTarget(owner), null);
+});
+
+test('DSH custom cancellation reasons remain cancelled within manager scope', async (t) => {
+  const activity = tracker(t);
+  const owner = session();
+  const started = Promise.withResolvers();
+  const fetch = await server(t, () => started.resolve());
+  const ctx = lifecycle(activity);
+  const controller = new AbortController();
+  const reason = { kind: 'user' };
+  ctx.on('agent/pre-step', async ({ agent, turn, step, signal }) => {
+    const request = activity.withScope(agent, turn, step, () => fetch('/v1/default/banks/b/memories/recall', { ...post({}), signal }));
+    await started.promise;
+    controller.abort(reason);
+    await assert.rejects(request, (error) => error === reason);
+  });
+  await ctx.waterfall('agent/pre-step', { agent: { session: owner }, turn: 1, step: 1, signal: controller.signal }, () => {});
+  await activity.flush();
+  const record = latest(owner, RECALL_EVENT, 'recallId')[0];
+  assert.equal(record.status, 'cancelled');
+  assert.equal(record.stages[0].errorKind, 'cancelled');
+});
+
+function commit(activity, owner, id, text, source = 'plugin:hindsight', turn = 1, step = 1) {
+  const event = { type: 'user/message', seq: owner.events.length, data: { id, turn, step, source: { kind: source, form: 'recall' }, content: [{ type: 'text', text }] } };
+  owner.events.push(event);
+  const length = owner.events.length;
+  activity.observeSession(owner, event);
+  assert.equal(owner.events.length, length, 'post-commit observer does not re-enter the host append mutation');
+  return event;
+}
+
+test('submission proves committed body independently of response references; ambiguous candidates are not guessed', async (t) => {
+  const activity = tracker(t);
+  const owner = session();
+  const fetch = await server(t, (_req, res) => res.end('{"results":[{"id":"fact","text":"private body"}]}'));
+  const ctx = lifecycle(activity);
+  ctx.on('agent/pre-step', async () => (await fetch('/v1/default/banks/a/memories/recall', post({}))).json());
+  await run(ctx, owner);
+  commit(activity, owner, 'single', '<hindsight_memory>private body</hindsight_memory>\n<hindsight_page_refresh>directory</hindsight_page_refresh>');
+  await activity.flush();
+  const [first] = records(owner, SUBMISSION_EVENT);
+  assert.equal(first.bodyPresent, true);
+  assert.equal(first.recallId, 'message:single');
+  assert.deepEqual(first.candidateRecallIds, [latest(owner, RECALL_EVENT, 'recallId')[0].recallId]);
+  assert.equal(first.injectionMeasurement.bodyChars, '<hindsight_memory>private body</hindsight_memory>'.length);
+  assert.equal(first.injectionMeasurement.bodyChars + first.injectionMeasurement.directoryChars, first.injectionMeasurement.totalChars);
+  assert.equal(latest(owner, RECALL_EVENT, 'recallId')[0].bodyPresent, null, 'returned references are not themselves proof of adoption');
+  await run(ctx, owner);
+  commit(activity, owner, 'ambiguous', '<hindsight_memory>body</hindsight_memory>');
+  const event = commit(activity, owner, 'modified', 'rewritten by another plugin');
+  activity.observeSession(owner, event);
+  commit(activity, owner, 'directory', '<hindsight_pages>guide</hindsight_pages>');
+  commit(activity, owner, 'mismatched-tags', '<hindsight_pages>guide</hindsight_page_refresh>');
+  await activity.flush();
+  const submissions = records(owner, SUBMISSION_EVENT);
+  assert.equal(submissions.length, 5);
+  assert.equal(submissions[1].recallId, 'message:ambiguous');
+  assert.equal(submissions[1].candidateRecallIds.length, 2);
+  assert.equal(submissions[2].bodyPresent, null);
+  assert.equal(submissions[2].injectionMeasurement.bodyChars, null);
+  assert.equal(submissions[3].bodyPresent, false);
+  assert.equal(submissions[4].bodyPresent, null);
+  assert.equal(event.data.source.hindsight, undefined);
+});
+
+test('manager scope has independent ownership and its message correlates without changing official messages', async (t) => {
+  const activity = tracker(t);
+  const owner = session();
+  const fetch = await server(t, (_req, res) => res.end('{"results":[{"id":"manager-fact","text":"body"}]}'));
+  await activity.withScope({ session: owner }, 2, 3, async () => (await fetch('/v1/default/banks/m/memories/recall', post({}))).json());
+  commit(activity, owner, 'manager-message', '<hindsight_memory>body</hindsight_memory>', 'plugin:dsh-hindsight-manager', 2, 3);
+  await activity.flush();
+  const recall = latest(owner, RECALL_EVENT, 'recallId')[0];
+  const submission = records(owner, SUBMISSION_EVENT)[0];
+  assert.deepEqual([recall.ownerTurn, recall.step, recall.source], [2, 3, 'manager']);
+  assert.equal(submission.recallId, 'message:manager-message');
+  assert.deepEqual(submission.candidateRecallIds, [recall.recallId]);
+});
+
+test('queued writebacks inherit originating turn before their HTTP request starts', async (t) => {
+  const activity = tracker(t);
+  const owner = session();
+  const fetch = await server(t, (req, res) => res.end(JSON.stringify({ operation_id: JSON.parse(req.body).turn.toString() })));
+  const first = Promise.withResolvers();
+  const ctx = lifecycle(activity);
+  let chain = first.promise;
+  ctx.on('agent/turn-stopping', ({ turn }) => { chain = chain.then(async () => (await fetch('/v1/default/banks/b/memories', post({ turn }))).json()); });
+  await ctx.serial('agent/turn-stopping', { agent: { session: owner }, turn: 1 });
+  await ctx.serial('agent/turn-stopping', { agent: { session: owner }, turn: 2 });
+  first.resolve();
+  await chain;
+  await activity.flush();
+  assert.deepEqual(latest(owner, WRITEBACK_EVENT, 'batchId').map((record) => [record.ownerTurn, record.serverOperationIds[0]]), [[1, '1'], [2, '2']]);
+});
+
+test('startup observations bind to the first new turn and disposal removes listeners', async (t) => {
+  const activity = tracker(t);
+  const owner = session();
+  const fetch = await server(t, (_req, res) => res.end('{}'));
+  const ctx = lifecycle(activity);
+  ctx.on('agent/created', async () => (await fetch('/v1/default/banks/b/pages/tree')).text());
   await ctx.serial('agent/created', { agent: { session: owner }, source: 'resume' });
-  const response = await arrived.promise;
-  assert.equal(operations(owner).length, 0);
-  owner.events.push({ type: 'turn/start', seq: owner.events.length, data: { turn: 2 } });
-  observeTurn(activity, owner, 2);
-  owner.events.push({ type: 'turn/end', seq: owner.events.length, data: { turn: 2 } });
-  owner.events.push({ type: 'turn/start', seq: owner.events.length, data: { turn: 3 } });
-  observeTurn(activity, owner, 3);
-  response.end('{}');
-  await pending;
-  assert.deepEqual(operations(owner).map(({ turn, operation }) => [turn, operation.action, operation.status]), [[2, 'autoPages', 'completed']]);
-});
-
-async function client() {
-  const definitions = [];
-  const views = new Map();
-  const dictionaries = {};
-  const createElement = (tag, props, ...children) => ({ tag, props, children });
-  const ctx = {
-    effect: (fn) => fn(),
-    inject: (_deps, fn) => fn(ctx),
-    locale: {
-      register: (_name, values) => Object.assign(dictionaries, values),
-      bind: () => (key) => dictionaries.zh[key],
-    },
-    uiConversation: { events: { register: (definition) => definitions.push(definition) } },
-    slots: { inject: (_name, fn) => fn(), register: (spec, view) => views.set(spec.key ?? spec.id, { spec, view }) },
-  };
-  runInNewContext(await readFile(new URL('../client.js', import.meta.url), 'utf8'), {
-    window: { __ModuleLoader__: { load: ({ factory }) => factory(() => ({ createElement })).apply(ctx) } },
-    document: { createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
-  });
-  return { definition: definitions[0], render: views.get('hindsight-activity').view, t: ctx.locale.bind() };
-}
-
-function replay(definition, events) {
-  const contexts = new Map();
-  for (const event of events) {
-    const match = definition.match[event.type]?.(event);
-    if (!match) continue;
-    const location = event.data.turn === null ? { kind: 'session' } : { kind: 'turn', turn: { turn: event.data.turn } };
-    const item = { event, location };
-    let context = contexts.get(match.id);
-    if (!context) {
-      context = { id: match.id, key: `activity:${match.id}`, matches: [] };
-      context.state = definition.start(context, item);
-      contexts.set(match.id, context);
-    } else context.state = definition.update(context, item);
-    context.matches.push(item);
-  }
-  return [...contexts.values()].map((context) => definition.buildViewNode(context));
-}
-
-function text(node) {
-  if (typeof node === 'string') return node;
-  if (Array.isArray(node)) return node.map(text).join('');
-  return (node.children ?? []).map(text).join('');
-}
-
-test('chat replays one collapsed row per turn, updates late writes in place and distinguishes zero calls', async (t) => {
-  const { definition, render, t: translate } = await client();
-  const activity = tracker(t);
-  const owner = session();
-  observeTurn(activity, owner, 1);
-  assert.equal(replay(definition, owner.events)[0], null); // no premature "not called"
-  owner.events.push({ type: 'turn/end', seq: owner.events.length, data: { turn: 1 } });
-  let [node] = replay(definition, owner.events);
-  assert.equal(text(render({ node, t: translate })), 'Hindsight · 本轮未调用');
-  owner.events.push({ type: ACTIVITY_EVENT, seq: owner.events.length, data: { turn: null, ownerTurn: 1, operation: { id: 'write', action: 'writeBack', status: 'running' } } });
-  [node] = replay(definition, owner.events);
-  assert.equal(node.anchorSeq, 2);
-  assert.match(text(render({ node, t: translate })), /正在调用/);
-  owner.events.push({ type: 'turn/start', seq: owner.events.length, data: { turn: 2 } });
-  observeTurn(activity, owner, 2);
-  owner.events.push({ type: ACTIVITY_EVENT, seq: owner.events.length, data: { turn: null, ownerTurn: 1, operation: { id: 'write', action: 'writeBack', status: 'submitted' } } });
-  const nodes = replay(definition, owner.events);
-  assert.equal(nodes.length, 2);
-  assert.equal(nodes[1], null);
-  node = nodes[0];
-  assert.equal(node.anchorSeq, 2);
-  assert.equal(node.data.operations.length, 1);
-  assert.equal(node.location.turn.turn, 1);
-  const view = render({ node, t: translate });
-  assert.equal(view.tag, 'details');
-  assert.equal(view.props.open, undefined);
-  assert.match(text(view), /Hindsight · 已调用.*回写会话.*已提交/);
-  assert.equal(replay(definition, [{ type: 'turn/end', seq: 1, data: { turn: 99 } }])[0], null); // unobserved history
+  await activity.flush();
+  assert.equal(operations(owner).size, 0);
+  await run(ctx, owner, 2);
+  assert.deepEqual([...operations(owner).values()].map((record) => [record.ownerTurn, record.operation.status]), [[2, 'completed']]);
+  activity.dispose();
+  const count = owner.events.length;
+  await (await fetch('/v1/default/banks/b/pages/tree')).text();
+  assert.equal(owner.events.length, count);
 });

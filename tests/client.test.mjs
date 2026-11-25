@@ -177,14 +177,14 @@ test('mode changes leave recall settings accessible and submit no unrelated fiel
   assert.deepEqual(page.requests[0], { set: { autoInject: 'none' }, inherit: [] });
 });
 
-test('frequency zero, write-back false and recall subfield edits are explicit deltas', async () => {
+test('legacy frequency edits are ignored while false write-back and recall subfield edits are saved', async () => {
   const page = await renderPage();
   change(page, 'autoInjectEveryTurns', '0');
   change(page, 'retainSessions', false);
   change(page, 'recallOptions.max_tokens', '3100');
   await button(page.render(), 'save').props.onClick();
   assert.deepEqual(page.requests[0], { set: {
-    retainSessions: false, autoInjectEveryTurns: 0, recallOptions: { max_tokens: 3100 },
+    retainSessions: false, recallOptions: { max_tokens: 3100 },
   }, inherit: [] });
 });
 
@@ -201,12 +201,12 @@ test('recall types preserve custom strings and distinguish null from an empty ar
   assert.deepEqual(page.requests[2].set.recallOptions, { types: [] });
 });
 
-test('frequency remains read-only without a matching installed declaration', async () => {
+test('legacy frequency stays read-only regardless of old declarations', async () => {
   for (const status of ['unlinked', 'undeclared', 'error']) {
     const page = await renderPage(fixture({ enhancement: { status, autoInjectEveryTurns: false, error: 'bad declaration' } }));
     assert.equal(field(page.render(), 'autoInjectEveryTurns').props.disabled, true);
     assert.equal(field(page.render(), 'autoInject').props.disabled, undefined);
-    assert.match(text(page.render()), /enhancementUnlinked|enhancementUndeclared|bad declaration/);
+    assert.match(text(page.render()), /legacyFrequencyHint/);
   }
 });
 

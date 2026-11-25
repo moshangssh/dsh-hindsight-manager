@@ -24,5 +24,12 @@
     "deepen.js": "syncMemory",
     "hindsight-seed.js": "syncMemory",
     "survey-supervisor.js": "surveyMemory"
+  },
+  "observation": {
+    "maxRequestBytes": 1048576,
+    "maxResponseBytes": 8388608,
+    "maxDecodedBytes": 16777216,
+    "encodings": ["gzip", "deflate", "br"],
+    "requestParameters": ["budget", "max_tokens", "types", "limit", "include", "async"]
   }
 }

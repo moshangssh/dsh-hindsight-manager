@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 const executable = process.env.PATH.split(delimiter).map((path) => join(path, 'dsh')).find(existsSync);
 assert.ok(executable, 'Install DSH to verify activity integration');
-const host = createRequire(join(dirname(dirname(realpathSync(executable))), 'package.json'));
+export const hostAnchor = join(dirname(dirname(realpathSync(executable))), 'package.json');
+const host = createRequire(hostAnchor);
 export const hostUrl = (name) => pathToFileURL(host.resolve(name)).href;
 export const hostModule = (name) => import(hostUrl(name));

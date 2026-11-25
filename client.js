@@ -5,6 +5,7 @@ window.__ModuleLoader__.load({
     const exports = module.exports;
 
     const React = require('react');
+    const { DisclosureRow, IconSparkleRegular, TextShimmer } = require('@deepseek-ai/dsh-client-ui-primitives');
     const h = React.createElement;
     const { useEffect, useState, useCallback, useRef } = React;
 
@@ -17,6 +18,7 @@ window.__ModuleLoader__.load({
       banks: '/plugins/dsh-hindsight-manager/banks',
       save: '/plugins/dsh-hindsight-manager/save',
       runtime: '/plugins/dsh-hindsight-manager/runtime',
+      detail: '/plugins/dsh-hindsight-manager/detail',
     };
 
     // -- i18n -----------------------------------------------------------------
@@ -65,7 +67,6 @@ window.__ModuleLoader__.load({
       restoreEditHint: '恢复继承待保存。继续编辑会撤销本组恢复，按原配置只保存新修改。',
       source: '已保存配置来源',
       source_default: '官方默认',
-      source_policy: '关联增强默认',
       source_global: '顶层配置',
       source_dsh: 'DSH 配置',
       configuredValue: '文件原值',
@@ -84,7 +85,8 @@ window.__ModuleLoader__.load({
       mode_pages: '查找页面',
       mode_reflect: '推理合成',
       autoInjectHint: '关闭仅停止自动检索和注入记忆正文。记忆工具、页面目录与工具说明、会话回写独立运行。',
-      autoInjectEveryTurns: '召回频率（用户回合）',
+      autoInjectEveryTurns: '旧增强召回频率（原版不生效）',
+      legacyFrequencyHint: 'autoInjectEveryTurns 是旧补丁字段，官方原版不读取。保留文件原值；manager 的主动召回在根 manager.config.json 的 autoRecall 中配置。',
       frequencyHint: '0：首次召回（空结果或失败仍可能重试）；1：每个用户回合；N：第 1、1+N、1+2N 回合。工具续轮不重复触发。',
       frequencyCostHint: '按当前消息同步检索。频率越高，请求与重复上下文可能越多；不会加快记忆的异步提取。',
       retainSessionsHint: '关闭后不自动保存会话；仍可召回已有记忆，也不禁止手动工具写入。',
@@ -101,11 +103,6 @@ window.__ModuleLoader__.load({
       typesMeaning: 'observation 为归纳记忆，world、experience 为原始事实类型。',
       injectTimeoutMs: '自动检索超时（毫秒）',
       timeoutHint: '用于 recall/pages 及 reflect 降级检索的共享等待预算；不限制 reflect 主体或整轮响应。',
-      enhancementDeclared: '关联安装产物声明支持逐轮召回',
-      enhancementUnlinked: '未关联逐轮召回增强',
-      enhancementUndeclared: '关联产物未声明逐轮召回增强',
-      enhancementError: '增强关联问题',
-      enhancementInstalledOnly: '声明仅表示安装产物，不能证明当前 DSH 进程已加载。保存后仍需重启。',
       banksPage: '本页已显示 / 服务器总数',
       invalidNumber: '请输入非负整数',
       invalidArray: '请输入 JSON 字符串数组',
@@ -135,7 +132,21 @@ window.__ModuleLoader__.load({
       runtimeTitle: 'Hindsight 当前会话状态',
       runtimeError: '读取运行状态失败',
       runtimeReadAt: '读取时间',
-      runtimeLiveNote: '这里显示当前运行实例。保存设置后请重启 DSH；历史活动中的配置表示当时使用的值。',
+      runtimeLiveNote: '分别展示文件中的 DSH 默认设置与最近实际观察到的 HTTP 请求。保存值不能证明官方插件已加载；历史活动保留当时观察到的请求。',
+      installedVersion: '安装包版本',
+      installedPackageError: '安装包元数据不可用',
+      savedConfiguration: '文件中的 DSH 默认设置',
+      observedRequest: '最近观察到的请求',
+      observedAt: '观察时间',
+      managerAutoRecall: 'Manager 主动召回配置',
+      runtime_observed: '已观察到实际请求',
+      runtime_unobserved: '尚未观察到请求；官方已加载配置未知',
+      submissionUnknown: '消息已提交；无法确认是否包含记忆正文',
+      submissionRecord: '本步骤消息已提交',
+      observedRecall: '本次实际请求',
+      adoptionUnknown: '本次响应是否被采用尚未确认',
+      detail_connection_unavailable: '没有匹配历史服务地址与记忆库的明确连接；请在 manager.config.json 的 detailConnections 中配置',
+      detail_invalid_response: '响应缺少资源必需字段',
       runtime_runtime_unavailable: '当前运行时未提供状态接口',
       runtime_agent_service_unavailable: '当前无法查询活跃会话',
       runtime_session_not_active: '当前会话未激活',
@@ -150,6 +161,9 @@ window.__ModuleLoader__.load({
       capability_runtimeInspection: '运行状态查询',
       capability_recallSummary: '召回摘要',
       capability_injectionCorrelation: '正文提交关联',
+      capability_writebackReceipts: '回写批次回执',
+      capability_recallReferences: '召回来源引用',
+      capability_readDetails: '按需读取详情',
       hooks: '自动召回与回写 hooks',
       hooksDisabled: '已停用；配置开关仍显示实例原值',
       hooksEnabled: '已启用',
@@ -199,6 +213,50 @@ window.__ModuleLoader__.load({
       skip_workspace_disabled: '当前工作区未启用记忆',
       skip_excluded_subagent: '当前子会话不执行自动记忆',
       skip_no_user_text: '没有可检索的用户文本',
+      references: '本次返回的引用',
+      referencesMissing: '项缺少稳定 ID，仍计入返回结果',
+      referencesUnrecorded: '未记录引用',
+      referencesUnavailable: '本次返回未包含结构化来源',
+      referencesEmpty: '已记录，本阶段没有可用引用',
+      reference_memory: '事实',
+      reference_page: '页面',
+      reference_document: '来源原文',
+      reference_operation: '回写任务',
+      readDetail: '查看当前详情',
+      readSource: '查看来源原文',
+      readOperation: '查看处理状态',
+      detailCurrentNote: '显示读取时的当前内容，不是本轮历史正文快照。查看详情不代表该引用已经进入模型上下文。',
+      operationNote: 'completed 只表示这个任务在本次读取时完成，不代表全部归纳或页面更新完成，也不保证下一次召回命中。',
+      detailError: '本次未取得详情',
+      detail_session_not_active: '当前会话未激活；保留历史记录，未启动会话读取详情',
+      detail_agent_service_unavailable: '当前无法读取活跃会话记录',
+      detail_runtime_unavailable: '当前运行时未提供详情读取接口',
+      detail_capability_unavailable: '当前运行时未提供这类详情读取接口',
+      detail_record_not_found: '当前已加载会话中未找到该记录',
+      detail_reference_not_found: '原记录中没有这个引用',
+      detail_target_unrecorded: '原记录未保存服务目标',
+      detail_source_unrecorded: '本次返回未记录文档来源',
+      detail_runtime_target_unavailable: '原工作区、地址和记忆库没有匹配的已加载实例',
+      detail_not_found: '本次未找到该资源（404）；原提交与引用记录保留',
+      detail_failed: '读取失败；原提交与引用记录保留',
+      writebackDetails: '本轮回写批次',
+      writeback_running: '正在提交',
+      writeback_submitted: '服务已返回回执',
+      writeback_failed: '提交失败',
+      writeback_receipt_missing: '未取得可查询任务 ID',
+      operation_pending: '等待处理',
+      operation_processing: '处理中',
+      operation_completed: '该任务已完成',
+      operation_failed: '该任务失败',
+      operation_cancelled: '该任务已取消',
+      operation_not_found: '服务未找到该任务',
+      operationUnknown: '未识别的任务状态',
+      operationId: '服务端任务 ID',
+      detailId: '资源 ID',
+      detailContent: '当前内容',
+      detailContentUnavailable: '服务未返回正文',
+      detailUpdatedAt: '服务返回的更新时间',
+      detailErrorMessage: '服务返回的失败信息',
     };
 
     const en = {
@@ -245,7 +303,6 @@ window.__ModuleLoader__.load({
       restoreEditHint: 'Restoring inheritance is pending. Editing cancels this group restoration and saves only the new edits against the original configuration.',
       source: 'Saved configuration source',
       source_default: 'Official default',
-      source_policy: 'Linked enhancement default',
       source_global: 'Global configuration',
       source_dsh: 'DSH configuration',
       configuredValue: 'Configured value',
@@ -264,7 +321,8 @@ window.__ModuleLoader__.load({
       mode_pages: 'Search pages',
       mode_reflect: 'Reflect',
       autoInjectHint: 'Off stops automatic retrieval and injection of memory content. Tools, page directories, tool guidance and session write-back remain independent.',
-      autoInjectEveryTurns: 'Recall frequency (user turns)',
+      autoInjectEveryTurns: 'Legacy recall frequency (ignored by official plugin)',
+      legacyFrequencyHint: 'The unmodified official plugin does not read autoInjectEveryTurns. Its saved value is preserved. Configure manager recall in autoRecall in the root manager.config.json.',
       frequencyHint: '0: initial recall (empty results or failures may retry); 1: every user turn; N: turns 1, 1+N, 1+2N. Tool continuations do not trigger another recall.',
       frequencyCostHint: 'Retrieves synchronously for the current message. Higher frequency can add requests and repeated context; it does not speed up asynchronous memory extraction.',
       retainSessionsHint: 'Off stops automatic session retention. Existing memories can still be recalled and tools can still write memories.',
@@ -281,11 +339,6 @@ window.__ModuleLoader__.load({
       typesMeaning: 'observation means consolidated memories; world and experience are raw fact types.',
       injectTimeoutMs: 'Automatic retrieval timeout (ms)',
       timeoutHint: 'Shared wait budget for recall/pages and reflect fallback retrieval. Does not limit reflect itself or the entire turn.',
-      enhancementDeclared: 'Linked installation declares per-turn recall support',
-      enhancementUnlinked: 'Per-turn recall enhancement is not linked',
-      enhancementUndeclared: 'Linked installation does not declare per-turn recall support',
-      enhancementError: 'Enhancement link problem',
-      enhancementInstalledOnly: 'The declaration describes installed files, not the running DSH process. Restart after saving.',
       banksPage: 'Shown on this page / server total',
       invalidNumber: 'Enter a nonnegative integer',
       invalidArray: 'Enter a JSON array of strings',
@@ -315,7 +368,21 @@ window.__ModuleLoader__.load({
       runtimeTitle: 'Hindsight current session state',
       runtimeError: 'Failed to read runtime state',
       runtimeReadAt: 'Read at',
-      runtimeLiveNote: 'Shows the current running instance. Restart DSH after saving settings; configurations in historical activity describe the values used then.',
+      runtimeLiveNote: 'Saved defaults and the latest observed HTTP request are shown separately. Saved settings do not prove what the official plugin has loaded. Historical activities preserve the request observed then.',
+      installedVersion: 'Installed package version',
+      installedPackageError: 'Installed package metadata unavailable',
+      savedConfiguration: 'Saved DSH defaults',
+      observedRequest: 'Latest observed request',
+      observedAt: 'Observed at',
+      managerAutoRecall: 'Manager recall configuration',
+      runtime_observed: 'A request has been observed',
+      runtime_unobserved: 'No request observed; loaded official settings are unknown',
+      submissionUnknown: 'Message submitted; memory body presence is unknown',
+      submissionRecord: 'Message submitted in this step',
+      observedRecall: 'Observed request',
+      adoptionUnknown: 'Use of this response has not been confirmed',
+      detail_connection_unavailable: 'No configured connection matches this recorded endpoint and bank; configure detailConnections in manager.config.json',
+      detail_invalid_response: 'The response is missing required resource fields',
       runtime_runtime_unavailable: 'The current runtime does not provide a state interface',
       runtime_agent_service_unavailable: 'Active sessions cannot currently be queried',
       runtime_session_not_active: 'This session is not active',
@@ -330,6 +397,9 @@ window.__ModuleLoader__.load({
       capability_runtimeInspection: 'Runtime inspection',
       capability_recallSummary: 'Recall summary',
       capability_injectionCorrelation: 'Context submission correlation',
+      capability_writebackReceipts: 'Write-back batch receipts',
+      capability_recallReferences: 'Recall references',
+      capability_readDetails: 'On-demand details',
       hooks: 'Automatic recall and write-back hooks',
       hooksDisabled: 'Disabled; configuration switches still show the instance values',
       hooksEnabled: 'Enabled',
@@ -379,6 +449,50 @@ window.__ModuleLoader__.load({
       skip_workspace_disabled: 'Memory is disabled for this workspace',
       skip_excluded_subagent: 'Automatic memory is excluded for this subagent',
       skip_no_user_text: 'No user text to retrieve against',
+      references: 'References returned by this request',
+      referencesMissing: 'items lack stable IDs and remain in the result count',
+      referencesUnrecorded: 'References were not recorded',
+      referencesUnavailable: 'This response did not include structured sources',
+      referencesEmpty: 'Recorded; this stage has no usable references',
+      reference_memory: 'Fact',
+      reference_page: 'Page',
+      reference_document: 'Source document',
+      reference_operation: 'Write-back operation',
+      readDetail: 'View current details',
+      readSource: 'View source document',
+      readOperation: 'View processing status',
+      detailCurrentNote: 'Shows content at read time, not a snapshot from this turn. Viewing a reference does not prove it was submitted to model context.',
+      operationNote: 'completed only describes this operation at read time. It does not prove that all consolidation or page updates finished, or that a later recall will find the memory.',
+      detailError: 'Details were not obtained',
+      detail_session_not_active: 'This session is not active; historical records are preserved without starting the session',
+      detail_agent_service_unavailable: 'Active session records cannot currently be read',
+      detail_runtime_unavailable: 'The current runtime does not provide detail reads',
+      detail_capability_unavailable: 'The current runtime does not provide this detail read',
+      detail_record_not_found: 'The record was not found in the loaded session',
+      detail_reference_not_found: 'This reference does not exist in the original record',
+      detail_target_unrecorded: 'The original record did not save its service target',
+      detail_source_unrecorded: 'This response did not record a source document',
+      detail_runtime_target_unavailable: 'No loaded client matches the original workspace, endpoint and bank',
+      detail_not_found: 'Resource not found on this read (404); original receipts and references are preserved',
+      detail_failed: 'Read failed; original receipts and references are preserved',
+      writebackDetails: 'Write-back batches in this turn',
+      writeback_running: 'Submitting',
+      writeback_submitted: 'Service receipt returned',
+      writeback_failed: 'Submission failed',
+      writeback_receipt_missing: 'No queryable operation ID was received',
+      operation_pending: 'Pending',
+      operation_processing: 'Processing',
+      operation_completed: 'This operation completed',
+      operation_failed: 'This operation failed',
+      operation_cancelled: 'This operation was cancelled',
+      operation_not_found: 'The service did not find this operation',
+      operationUnknown: 'Unrecognized operation state',
+      operationId: 'Server operation ID',
+      detailId: 'Resource ID',
+      detailContent: 'Current content',
+      detailContentUnavailable: 'The service returned no content',
+      detailUpdatedAt: 'Update time returned by the service',
+      detailErrorMessage: 'Error returned by the service',
     };
 
     // -- styles ---------------------------------------------------------------
@@ -414,12 +528,13 @@ window.__ModuleLoader__.load({
 .hm-origin { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:12px; margin:6px 0; }
 .hm-summary { cursor:pointer; font-weight:600; font-size:14px; }
 .hm-input:disabled { opacity:.6; }
-.hm-activity { color:var(--dsw-alias-label-secondary); font-size:12px; line-height:1.6; padding:4px 0; }
-.hm-activity summary { cursor:pointer; width:fit-content; }
-.hm-activity[data-status="unused"] { color:var(--dsw-alias-label-tertiary); }
-.hm-activity[data-status="failed"] summary { color:var(--dsw-alias-state-error-primary); }
-.hm-activity ul { list-style:none; margin:6px 0 0; padding:0 0 0 20px; }
-.hm-activity li { display:flex; flex-wrap:wrap; gap:6px; }
+.hm-activity-status { margin-inline-start:6px; }
+.hm-activity-status[data-status="unused"] { color:var(--dsw-alias-label-tertiary); }
+.hm-activity-status[data-status="failed"] { color:var(--dsw-alias-state-error-primary); }
+.hm-activity-body { color:var(--dsw-alias-label-secondary); font-size:var(--dsh-content-font-size-secondary,13px); line-height:1.6; }
+.hm-activity-body summary { cursor:pointer; width:fit-content; }
+.hm-activity-body ul { list-style:none; margin:6px 0 0; padding:0 0 0 20px; }
+.hm-activity-body li { display:flex; flex-wrap:wrap; gap:6px; }
 .hm-runtime-dialog { width:min(620px, calc(100vw - 40px)); max-height:calc(100vh - 48px); box-sizing:border-box; overflow:auto; padding:20px; border:1px solid var(--dsh-border, #e3e3e3); border-radius:10px; background:var(--dsh-bg, #fff); color:var(--dsw-alias-label-primary, #242424); }
 .hm-runtime-dialog::backdrop { background:rgba(0,0,0,.35); }
 .hm-runtime-title { display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:14px; }
@@ -430,31 +545,41 @@ window.__ModuleLoader__.load({
 .hm-recall p { margin:4px 0; }
 .hm-recall ol { margin:6px 0; padding-left:20px; }
 .hm-recall li { display:list-item; }
+.hm-reference { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0; overflow-wrap:anywhere; }
+.hm-detail-content { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 @media (max-width:720px){ .hm-item { grid-template-columns:1fr; } }
 `;
 
-    // Each activity record carries its originating turn, including writes that
-    // finish after turn/end. The same definition replays after a page reload.
     const ACTIVITY_EVENT = 'plugin:dsh-hindsight-manager/activity';
     const RECALL_EVENT = 'plugin:dsh-hindsight-manager/recall';
-    const OBSERVATION_PROTOCOL = 1;
+    const WRITEBACK_EVENT = 'plugin:dsh-hindsight-manager/writeback';
+    const SUBMISSION_EVENT = 'plugin:dsh-hindsight-manager/submission';
+    const supportedProtocol = (record) => record?.protocolVersion === 1 || record?.protocolVersion === 2;
     const ACTIVITY_KIND = 'hindsight-activity';
+    const matchTurn = (event) => ({ id: String(event.data.turn), role: 'start' });
 
     function updateActivity(state, { event }) {
-      if (event.type === 'turn/start') return state;
-      if (event.type === 'turn/end') return { ...state, endSeq: event.seq };
-      if (event.type === RECALL_EVENT || event.type === 'user/message') {
+      if (event.type === 'turn/end') return { ...state, ended: true };
+      if (event.type === WRITEBACK_EVENT) {
+        const writebacks = [...state.writebacks];
+        const index = writebacks.findIndex((record) => record.batchId === event.data.batchId);
+        if (index === -1) writebacks.push(event.data);
+        else writebacks[index] = event.data;
+        return { ...state, observed: true, writebacks };
+      }
+      if (event.type === RECALL_EVENT || event.type === SUBMISSION_EVENT || event.type === 'user/message') {
         const record = event.type === RECALL_EVENT ? event.data : null;
-        const submission = event.type === 'user/message' ? event.data.source.hindsight : null;
-        const id = (record ?? submission).recallId;
+        const submission = event.type === SUBMISSION_EVENT ? event.data : event.type === 'user/message' ? event.data.source.hindsight : null;
+        const id = event.type === SUBMISSION_EVENT ? `message:${submission.messageId}` : (record ?? submission).recallId;
         const recalls = [...state.recalls];
         const index = recalls.findIndex((item) => item.id === id);
         const item = index === -1 ? { id, record: null, submission: null } : recalls[index];
         const updated = { ...item, ...(record === null ? { submission } : { record }) };
         if (index === -1) recalls.push(updated);
         else recalls[index] = updated;
-        return { ...state, observed: true, recalls, anchorSeq: event.seq };
+        return { ...state, observed: true, recalls };
       }
+      if (event.type !== ACTIVITY_EVENT) return state;
       const operation = event.data.operation;
       const operations = [...state.operations];
       if (operation !== null) {
@@ -462,7 +587,7 @@ window.__ModuleLoader__.load({
         if (index === -1) operations.push(operation);
         else operations[index] = operation;
       }
-      return { ...state, observed: true, operations, anchorSeq: event.seq };
+      return { ...state, observed: true, operations };
     }
 
     const activityDefinition = {
@@ -470,37 +595,54 @@ window.__ModuleLoader__.load({
       target: 'chat',
       match: {
         [ACTIVITY_EVENT]: (event) => ({ id: String(event.data.ownerTurn), role: 'start' }),
-        [RECALL_EVENT]: (event) => event.data.protocolVersion === OBSERVATION_PROTOCOL
+        [RECALL_EVENT]: (event) => supportedProtocol(event.data)
+          ? { id: String(event.data.ownerTurn), role: 'start' } : null,
+        [WRITEBACK_EVENT]: (event) => supportedProtocol(event.data)
+          ? { id: String(event.data.ownerTurn), role: 'start' } : null,
+        [SUBMISSION_EVENT]: (event) => event.data.protocolVersion === 2
           ? { id: String(event.data.ownerTurn), role: 'start' } : null,
         'user/message': (event) => event.data.source?.kind === 'plugin:hindsight'
-          && event.data.source.hindsight?.protocolVersion === OBSERVATION_PROTOCOL
+          && event.data.source.hindsight?.protocolVersion === 1
           ? { id: String(event.data.source.hindsight.ownerTurn), role: 'start' } : null,
-        'turn/start': (event) => ({ id: String(event.data.turn), role: 'start' }),
-        'turn/end': (event) => ({ id: String(event.data.turn), role: 'start' }),
+        // Rebuild when the host can move the start of its response process.
+        'turn/start': matchTurn,
+        'turn/end': matchTurn,
+        'step/start': matchTurn,
+        'step/end': matchTurn,
+        'assistant/live-chunk': matchTurn,
+        'assistant/message': matchTurn,
+        'tool/call': matchTurn,
+        'tool/result': matchTurn,
+        'llm/retry': matchTurn,
       },
-      start: (_context, match) => updateActivity({
+      publication: ({ event }) => event.type === ACTIVITY_EVENT || event.type === RECALL_EVENT || event.type === WRITEBACK_EVENT || event.type === SUBMISSION_EVENT || event.type === 'user/message'
+        ? 'immediate' : 'none',
+      start: (context, match) => updateActivity({
         observed: false,
-        turn: Number(match.event.type === 'user/message' ? match.event.data.source.hindsight.ownerTurn
-          : [ACTIVITY_EVENT, RECALL_EVENT].includes(match.event.type) ? match.event.data.ownerTurn : match.event.data.turn),
+        turn: Number(context.id),
         operations: [],
         recalls: [],
-        anchorSeq: match.event.seq,
-        endSeq: null,
+        writebacks: [],
+        ended: false,
       }, match),
       update: (context, match) => updateActivity(context.state, match),
       buildViewNode: (context) => {
         const state = context.state;
-        if (!state.observed || (state.endSeq === null && state.operations.length === 0 && state.recalls.length === 0)) return null;
+        if (!state?.observed || (!state.ended && state.operations.length === 0 && state.recalls.length === 0 && state.writebacks.length === 0)) return null;
+        const owner = context.matches.find(({ location }) => (location.kind === 'turn' || location.kind === 'step')
+          && location.turn.turn === state.turn);
+        // A late write can load before its turn. Wait for the owner to page in.
+        if (owner === undefined) return null;
+        const { event, location } = owner;
+        const process = location.turn.data.get('turn-process');
         return {
           key: context.key,
           kind: ACTIVITY_KIND,
           id: context.id,
           target: 'chat',
-          anchorSeq: state.endSeq ?? state.anchorSeq,
-          location: (context.matches.find(({ event }) => event.type === 'turn/start' || event.type === 'turn/end')
-            ?? context.matches.find(({ location }) => (location.kind === 'turn' || location.kind === 'step') && location.turn.turn === state.turn)
-            ?? context.matches[0]).location,
-          groupTree: 'turn',
+          anchorSeq: process === undefined ? event.seq : process.processStartSeq,
+          location,
+          groupTree: 'process',
           visibility: 'visible',
           data: state,
         };
@@ -513,6 +655,21 @@ window.__ModuleLoader__.load({
       : `${t('frequency_interval')}: ${value}`;
 
     function Inspection({ inspection, t }) {
+      if (inspection.protocolVersion === 2) {
+        const observed = inspection.observed ?? inspection;
+        const rows = [[t('status'), t(`runtime_${inspection.status}`)]];
+        if (inspection.officialPackage) rows.push(inspection.officialPackage.status === 'unavailable'
+          ? [t('installedPackageError'), inspection.officialPackage.error]
+          : [t('installedVersion'), inspection.officialPackage.version]);
+        if (inspection.configured) rows.push([t('savedConfiguration'), JSON.stringify(inspection.configured, null, 2)]);
+        if (inspection.autoRecall) rows.push([t('managerAutoRecall'), JSON.stringify(inspection.autoRecall, null, 2)]);
+        if (observed.target) rows.push([t('apiUrl'), observed.target.apiUrl], [t('bank'), observed.target.bankId]);
+        if (observed.request) rows.push([t('observedRequest'), JSON.stringify(observed.request, null, 2)]);
+        if (observed.observedAt) rows.push([t('observedAt'), observed.observedAt]);
+        return h('dl', { className: 'hm-values' }, rows.flatMap(([label, value]) => [
+          h('dt', { key: `${label}:label` }, label), h('dd', { key: label }, value),
+        ]));
+      }
       const { runtime, effective, hooksDisabled } = inspection;
       const rows = [[t('status'), t(`runtime_${inspection.status}`)]];
       if (runtime !== null) {
@@ -540,55 +697,168 @@ window.__ModuleLoader__.load({
       return record.status === 'completed' && record.degraded ? 'recall_degraded' : `recall_${record.status}`;
     }
 
-    function Recall({ item, t }) {
+    function DetailContent({ result, t }) {
+      if (result.status !== 'ok') return h('p', { role: 'alert' },
+        `${t('detailError')}: ${t(`detail_${result.status}`) ?? result.status}`,
+        result.httpStatus == null ? null : ` · HTTP ${result.httpStatus}`,
+        result.error ? ` · ${result.error}` : null);
+      const { data, kind } = result;
+      if (kind === 'operation') {
+        const known = ['pending', 'processing', 'completed', 'failed', 'cancelled', 'not_found'].includes(data.status);
+        return h('div', null,
+          h('p', null, `${t('operationId')}: ${data.operation_id}`),
+          h('p', null, `${t('status')}: ${known ? t(`operation_${data.status}`) : t('operationUnknown')} (${data.status})`),
+          data.error_message == null ? null : h('p', null, `${t('detailErrorMessage')}: ${data.error_message}`),
+          data.updated_at == null ? null : h('p', null, `${t('detailUpdatedAt')}: ${data.updated_at}`));
+      }
+      const contentKey = { memory: 'text', page: 'markdown', document: 'original_text' }[kind];
+      const updatedAt = kind === 'page' ? data.timestamp : data.updated_at;
+      return h('div', null,
+        h('p', null, `${t('detailId')}: ${result.resourceId}`),
+        updatedAt == null ? null : h('p', null, `${t('detailUpdatedAt')}: ${updatedAt}`),
+        h('p', null, t('detailContent')),
+        data[contentKey] == null ? h('p', null, t('detailContentUnavailable'))
+          : h('pre', { className: 'hm-detail-content' }, data[contentKey]));
+    }
+
+    function ReadDetail({ sessionId, selector, label, t }) {
+      const [open, setOpen] = useState(false);
+      const [revision, setRevision] = useState(0);
+      const [query, setQuery] = useState(null);
+      const dialog = useRef(null);
+      const key = JSON.stringify({ sessionId, ...selector });
+      useEffect(() => {
+        if (open) dialog.current.showModal();
+        else dialog.current.close();
+      }, [open]);
+      useEffect(() => {
+        if (!open) return;
+        const controller = new AbortController();
+        setQuery(null);
+        const params = Object.entries({ sessionId, ...selector })
+          .map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join('&');
+        const read = async () => {
+          try {
+            const response = await fetch(`${ROUTES.detail}?${params}`, { credentials: 'same-origin', signal: controller.signal });
+            const result = await response.json();
+            if (!response.ok && !result.status) throw new Error(result.error ?? `HTTP ${response.status}`);
+            if (!controller.signal.aborted) setQuery({ key, result, error: null });
+          } catch (error) {
+            if (!controller.signal.aborted) setQuery({ key, result: null, error: error.message });
+          }
+        };
+        read();
+        return () => controller.abort();
+      }, [open, key, revision]);
+      const current = query?.key === key ? query : null;
+      return h('span', null,
+        h('button', { className: 'hm-btn', type: 'button', 'aria-haspopup': 'dialog', onClick: () => setOpen(true) }, label),
+        h('dialog', { ref: dialog, className: 'hm-runtime-dialog', 'aria-label': label, onClose: () => setOpen(false) },
+          h('div', { className: 'hm-runtime-title' }, h('h2', { className: 'hm-h' }, label),
+            h('button', { className: 'hm-btn', type: 'button', onClick: () => setOpen(false) }, t('close'))),
+          h('p', { className: 'hm-sub' }, t(selector.kind === 'operation' ? 'operationNote' : 'detailCurrentNote')),
+          current === null ? h('p', { role: 'status' }, t('loading'))
+            : current.error !== null ? h('p', { role: 'alert' }, `${t('detailError')}: ${current.error}`)
+              : h('div', null,
+                current.result.target ? h('p', { className: 'hm-sub' },
+                  [current.result.target.workspaceRoot, current.result.target.apiUrl, current.result.target.bankId].filter(Boolean).join(' · ')) : null,
+                DetailContent({ result: current.result, t })),
+          h('div', { className: 'hm-row' },
+            h('button', { className: 'hm-btn', type: 'button', disabled: current === null,
+              onClick: () => setRevision((value) => value + 1) }, t('reload')),
+            current?.result?.checkedAt ? h('span', { className: 'hm-sub' }, `${t('runtimeReadAt')}: `,
+              h('time', { dateTime: current.result.checkedAt }, new Date(current.result.checkedAt).toLocaleString())) : null)));
+    }
+
+    function References({ record, stage, index, sessionId, t }) {
+      const references = stage.references;
+      if (references === undefined) return h('p', { className: 'hm-sub' }, t('referencesUnrecorded'));
+      if (references.status === 'unavailable') return h('p', { className: 'hm-sub' }, t('referencesUnavailable'));
+      return h('div', null,
+        h('p', null, t('references')),
+        references.items.length === 0 ? h('p', { className: 'hm-sub' }, t('referencesEmpty')) : null,
+        references.missingIds > 0 ? h('p', { className: 'hm-sub' }, `${references.missingIds} ${t('referencesMissing')}`) : null,
+        references.items.map((reference) => {
+          const selector = { kind: reference.kind, recordId: record.recallId, referenceId: reference.id, stage: index };
+          return h('div', { className: 'hm-reference', key: `${reference.kind}:${reference.id}` },
+            h('span', null, `${t(`reference_${reference.kind}`)} · ${reference.id}`),
+            h(ReadDetail, { sessionId, selector, label: t('readDetail'), t }),
+            reference.documentId ? h(ReadDetail, { sessionId, selector: { ...selector, kind: 'document' }, label: t('readSource'), t }) : null);
+        }));
+    }
+
+    function Writeback({ record, sessionId, t }) {
+      const action = record.protocolVersion === 2 && record.source !== 'writeback' ? 'writeMemory' : 'writeBack';
+      return h('section', { className: 'hm-recall', key: record.batchId, 'aria-label': t(action === 'writeBack' ? 'writebackDetails' : 'writeMemory') },
+        h('p', null, h('strong', null, `${t(action)} · ${t(`writeback_${record.status}`)}`),
+          record.httpStatus == null ? null : ` · HTTP ${record.httpStatus}`,
+          record.errorKind == null ? null : ` · ${record.errorKind}`),
+        record.serverOperationIds.map((id) => h('div', { className: 'hm-reference', key: id },
+          h('span', null, `${t('operationId')}: ${id}`),
+          h(ReadDetail, { sessionId, selector: { kind: 'operation', recordId: record.writebackId,
+            batchId: record.batchId, referenceId: id }, label: t('readOperation'), t }))));
+    }
+
+    function Recall({ item, sessionId, t }) {
       const { record, submission } = item;
-      const body = submission !== null
-        ? t(submission.bodyPresent ? 'bodyCommitted' : 'directoryCommitted')
+      const body = record?.protocolVersion === 2 && submission === null ? t('adoptionUnknown') : submission !== null
+        ? t(submission.bodyPresent === true ? 'bodyCommitted' : submission.bodyPresent === false ? 'directoryCommitted' : 'submissionUnknown')
         : record.bodyPresent === true ? `${t('bodyPending')} · ${t('noCommit')}`
           : `${t(record.bodyPresent === false ? 'bodyAbsent' : 'bodyUnknown')} · ${t('noCommit')}`;
       return h('section', { className: 'hm-recall', key: item.id, 'aria-label': t('recallDetails') },
-        h('p', null, h('strong', null, record === null ? t('retrievalNotLoaded') : t(recallLabel(record))),
+        h('p', null, h('strong', null, record === null ? t(submission.protocolVersion === 2 ? 'submissionRecord' : 'retrievalNotLoaded') : t(recallLabel(record))),
           record !== null && record.totalDurationMs !== null ? ` · ${milliseconds(record.totalDurationMs)}` : null),
         record === null ? null : h('div', null,
-          h('details', null, h('summary', null, t('recallConfiguration')), Inspection({ inspection: record.inspection, t })),
-          record.skipReason === null ? null : h('p', null, t(`skip_${record.skipReason}`)),
+          h('details', null, h('summary', null, t(record.protocolVersion === 2 ? 'observedRecall' : 'recallConfiguration')), Inspection({ inspection: record.inspection, t })),
+          record.skipReason == null ? null : h('p', null, t(`skip_${record.skipReason}`)),
           record.totalDurationMs === null && record.status !== 'skipped' ? h('p', null, t('durationUnknown')) : null,
           h('ol', null, record.stages.map((stage, index) => h('li', { key: index },
             `${t(`mode_${stage.mode}`)} · ${t(`stage_${stage.status}`)} · ${milliseconds(stage.durationMs)}`,
             stage.result === null ? null : ` · ${stage.result.count} ${t(`result_${stage.result.unit}`)}`,
             stage.httpStatus === null ? null : ` · HTTP ${stage.httpStatus}`,
-            stage.errorKind === null ? null : ` · ${stage.errorKind}`))),
-          record.interruption === null ? null : h('p', null, t(`preparation_${record.interruption.kind}`))),
+            stage.errorKind === null ? null : ` · ${stage.errorKind}`,
+            References({ record, stage, index, sessionId, t })))),
+          record.interruption == null ? null : h('p', null, t(`preparation_${record.interruption.kind}`))),
         h('p', null, `${t('body')}: ${body}`));
     }
 
-    function Activity({ node, t }) {
-      const { operations, recalls } = node.data;
-      if (operations.length === 0 && recalls.length === 0) {
-        return h('div', { className: 'hm-activity', 'data-status': 'unused' }, `Hindsight · ${t('activityUnused')}`);
-      }
+    function Activity({ node, sessionId, t, useDisclosure }) {
+      const { expanded, toggle } = useDisclosure();
+      const { operations, recalls, writebacks } = node.data;
+      const expandable = operations.length > 0 || recalls.length > 0 || writebacks.length > 0;
       const records = recalls.flatMap((item) => item.record === null ? [] : [item.record]);
-      const status = operations.some((item) => item.status === 'running') || records.some((item) => item.status === 'running') ? 'running'
-        : operations.some((item) => item.status === 'failed') || records.some((item) => item.status === 'failed' || item.interruption?.kind === 'failed') ? 'failed' : 'called';
-      let label = { running: 'activityRunning', failed: 'activityFailed', called: 'activityCalled' }[status];
+      const status = !expandable ? 'unused'
+        : operations.some((item) => item.status === 'running') || records.some((item) => item.status === 'running') || writebacks.some((item) => item.status === 'running') ? 'running'
+        : operations.some((item) => item.status === 'failed') || records.some((item) => item.status === 'failed' || item.interruption?.kind === 'failed') || writebacks.some((item) => item.status === 'failed') ? 'failed' : 'called';
+      let label = { unused: 'activityUnused', running: 'activityRunning', failed: 'activityFailed', called: 'activityCalled' }[status];
       if (status === 'called' && recalls.length > 0) {
         if (records.some((item) => item.status === 'completed' && item.degraded)) label = 'recall_degraded';
         else if (records.some((item) => item.status === 'completed')) label = 'recall_completed';
-        else if (operations.length === 0) {
+        else if (operations.length === 0 && writebacks.length === 0) {
           if (records.some((item) => item.status === 'cancelled')) label = 'recall_cancelled';
           else if (records.some((item) => item.status === 'empty')) label = 'recall_empty';
           else if (records.length > 0) label = 'recall_skipped';
           else label = 'recall_submitted';
         }
       }
-      return h('details', { className: 'hm-activity', 'data-status': status },
-        h('summary', null, h('span', { 'aria-hidden': true }, '🧠 '),
-          h('span', { role: 'status' }, `Hindsight · ${t(label)}`)),
-        recalls.map((item) => Recall({ item, t })),
+      const open = expanded && expandable;
+      return h(DisclosureRow, {
+        icon: h(IconSparkleRegular, { size: 14 }),
+        title: 'Hindsight',
+        open,
+        expandable,
+        running: status === 'running',
+        onToggle: toggle,
+        expandOnRowClick: true,
+        keepContentWhenOpen: true,
+        collapsedContent: h('span', { className: 'hm-activity-status', 'data-status': status, role: 'status' },
+          h(TextShimmer, null, `· ${t(label)}`)),
+      }, open ? h('div', { className: 'hm-activity-body' },
+        recalls.map((item) => Recall({ item, sessionId, t })),
+        writebacks.map((record) => Writeback({ record, sessionId, t })),
         h('ul', null, operations.map((item) => h('li', { key: item.id },
           h('span', null, item.action.startsWith('hindsight_') ? item.action : t(item.action)),
-          h('span', null, `· ${t(item.status)}`)))),
-      );
+          h('span', null, `· ${t(item.status)}`))))) : null);
     }
 
     function RuntimeStatus({ sessionId, t }) {
@@ -732,7 +1002,7 @@ window.__ModuleLoader__.load({
 
       const changes = () => {
         const set = {};
-        for (const key of ['apiUrl', 'optInOnly', 'optInPaths', 'retainSessions', 'autoInject', 'autoInjectEveryTurns', 'injectTimeoutMs']) {
+        for (const key of ['apiUrl', 'optInOnly', 'optInPaths', 'retainSessions', 'autoInject', 'injectTimeoutMs']) {
           const group = key === 'apiUrl' ? 'connection' : key;
           if (!inherit.includes(group) && draft[key] !== baseline[key]) set[key] = draft[key];
         }
@@ -788,7 +1058,7 @@ window.__ModuleLoader__.load({
               delete operation.set.positions;
             }
           }
-          for (const key of ['autoInjectEveryTurns', 'injectTimeoutMs']) {
+          for (const key of ['injectTimeoutMs']) {
             if (key in operation.set) operation.set[key] = parseNumber(operation.set[key], t(key));
           }
           if ('optInPaths' in operation.set) operation.set.optInPaths = parseArray(operation.set.optInPaths, t('optInPaths'));
@@ -801,7 +1071,7 @@ window.__ModuleLoader__.load({
             }
             if (Object.keys(options).length === 0) delete operation.set.recallOptions;
           }
-          for (const key of ['autoInjectEveryTurns', 'injectTimeoutMs', 'optInPaths']) {
+          for (const key of ['injectTimeoutMs', 'optInPaths']) {
             if (key in operation.set && JSON.stringify(operation.set[key]) === JSON.stringify(state[key])) delete operation.set[key];
           }
           if (Object.keys(operation.set).length === 0 && operation.inherit.length === 0) {
@@ -882,7 +1152,7 @@ window.__ModuleLoader__.load({
       const datalistId = 'hm-bank-list';
       const operation = changes();
       const hasChanges = Object.keys(operation.set).length > 0 || inherit.length > 0;
-      const frequencySupported = state.enhancement.status === 'declared' && state.enhancement.autoInjectEveryTurns;
+      const frequencySupported = false;
 
       const origin = (group, keys = [group]) => {
         const restoring = inherit.includes(group);
@@ -1104,12 +1374,7 @@ window.__ModuleLoader__.load({
             h('input', { id: 'hm-frequency', name: 'autoInjectEveryTurns', type: 'text', inputMode: 'numeric',
               className: 'hm-input', value: draft.autoInjectEveryTurns, disabled: !frequencySupported,
               onChange: (event) => edit('autoInjectEveryTurns', event.target.value) }),
-            h('p', { className: 'hm-sub' }, t('frequencyHint')),
-            h('p', { className: 'hm-sub' }, t('frequencyCostHint')),
-            h('p', { className: 'hm-sub' }, state.enhancement.status === 'error'
-              ? `${t('enhancementError')}: ${state.enhancement.error}`
-              : `${t(frequencySupported ? 'enhancementDeclared' : state.enhancement.status === 'unlinked' ? 'enhancementUnlinked' : 'enhancementUndeclared')}${state.enhancement.status === 'declared' ? ` · ${state.enhancement.upstreamVersion} / ${state.enhancement.patchSetVersion}` : ''}`),
-            h('p', { className: 'hm-sub' }, t('enhancementInstalledOnly')),
+            h('p', { className: 'hm-sub' }, t('legacyFrequencyHint')),
           ),
           origin('retainSessions'),
           configuredNote('retainSessions'),
@@ -1213,7 +1478,7 @@ window.__ModuleLoader__.load({
         owner.slots.inject('conversation.chat.node', () => owner.slots.register({
           name: 'conversation.chat.node',
           key: ACTIVITY_KIND,
-          inject: () => ({ t }),
+          inject: (sessionId) => ({ t, sessionId }),
         }, Activity));
         owner.slots.inject('conversation.session.header.utilities', () => owner.slots.register({
           name: 'conversation.session.header.utilities',
