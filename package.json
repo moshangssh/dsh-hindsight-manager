@@ -1,7 +1,7 @@
 {
   "name": "dsh-hindsight-manager",
   "version": "0.7.2",
-  "description": "Settings panel for the official Hindsight plugin in DeepSeek Harness",
+  "description": "Configure the official Hindsight plugin, inspect recall and writeback activity, and optionally recall memories each turn in DeepSeek Harness.",
   "type": "module",
   "main": "index.js",
   "exports": {

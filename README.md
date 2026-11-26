@@ -289,6 +289,22 @@ DSH profile 共用官方用户配置，不能仅靠另建 profile 隔离实验�
 使用其原生配置文件、专用 bank 和工作区副本；正常部署不执行评测命令。仓库配置中的环境、模型和任务尚待填写，
 功能回归通过不代表已经完成真实模型效果对照。准备方法和结果含义见 [评测说明](docs/hindsight-evaluation.md)。
 
+## 插件目录收录
+
+按 [awesome-dsh-plugin 贡献指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)，
+本插件归入 `memory`。收录条目已准备在
+[moshangssh__dsh-hindsight-manager.yml](docs/awesome-dsh-plugin/moshangssh__dsh-hindsight-manager.yml)。
+提交收录时，将该文件复制到 **awesome-dsh-plugin 仓库**的 `data/plugins/`，PR 只添加这一份文件；
+目录仓库的两个 README 由脚本生成。此处保存条目不代表已经提交或收录。
+
+本仓库的 `package.json` 已声明 `dsh.bundle` 和 Web 客户端，`cordis.patch.yml` 注册管理器；
+宿主包 `@deepseek-ai/dsh-session` 使用与目标 DSH 版本一致的 peer 依赖，支持声明的预发布版本。
+GitHub 仓库需设置 `dsh-plugin` topic，`package.json` 中的同名关键词不能替代它。
+
+当前通过 GitHub 源码或本地打包安装，npm 发布不影响收录，`private: true` 不影响这两种安装方式。
+条目未声明可选的 `tarball`、图标和截图。以后提供预构建下载时，使用对应版本的 GitHub Release `.tgz` 地址；
+提供真实界面截图时，在根目录 `screenshots.json` 中按展示顺序列出 1–8 张仓库内图片的相对路径。
+
 ## 许可证
 
 MIT。
