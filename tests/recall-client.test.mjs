@@ -31,7 +31,7 @@ function loadClient({ hooks = {}, fetch, language = 'zh' } = {}) {
     slots: { inject: (_name, fn) => fn(), register: (spec, view) => views.set(spec.key ?? spec.id, { spec, view }) },
   };
   runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'), {
-    window: { __ModuleLoader__: { load: ({ factory }) => factory((name) => name === 'react' ? { createElement, ...hooks } : primitives).apply(ctx) } },
+    window: { __ModuleLoader__: { load: ({ factory }) => factory((name) => name === 'react' ? { createElement, Fragment: 'Fragment', ...hooks } : primitives).apply(ctx) } },
     document: { createElement: () => ({ dataset: {}, remove() {} }), head: { appendChild() {} } },
     fetch, AbortController, Date,
   });
@@ -407,7 +407,7 @@ test('degraded retrieval reports successful fallback without making prior failur
     ] })),
     event(ACTIVITY, { turn: null, ownerTurn: 1, operation: { id: 'write', action: 'writeBack', status: 'submitted' } }),
   ]);
-  assert.match(text(tree), /Hindsight · 召回已降级完成/);
+  assert.match(text(tree), /Hindsight\s+召回已降级完成/);
   assert.match(text(tree), /推理合成 · 失败 · 100 ms\s+· HTTP 503/);
   assert.match(text(tree), /3 条可用记忆/);
   assert.match(text(tree), /回写会话 · 已提交/);
@@ -441,7 +441,7 @@ test('skipped retrieval is not mislabeled as no activity or an actual retrieval 
   assert.match(text(tree), /未执行检索/);
   assert.match(text(tree), /沿用已有召回决策/);
   assert.match(text(tree), /仅提交目录／工具说明/);
-  assert.doesNotMatch(text(tree), /本轮未调用|Hindsight · 已调用|0 ms|0 条/);
+  assert.doesNotMatch(text(tree), /本轮未调用|Hindsight\s+已调用|0 ms|0 条/);
 });
 
 test('unrelated user messages and unsupported protocol versions never create recall summaries', () => {

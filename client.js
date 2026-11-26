@@ -528,7 +528,9 @@ window.__ModuleLoader__.load({
 .hm-origin { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:12px; margin:6px 0; }
 .hm-summary { cursor:pointer; font-weight:600; font-size:14px; }
 .hm-input:disabled { opacity:.6; }
-.hm-activity-status { margin-inline-start:6px; }
+.hm-activity-title { font-weight:400; }
+.hm-activity-separator { flex:none; width:2px; height:2px; margin:0 8px; border-radius:1px; background:var(--dsw-alias-label-caption); }
+.hm-activity-status { flex:auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--dsh-content-font-size-secondary); line-height:calc(24px + var(--dsh-content-font-delta)); }
 .hm-activity-status[data-status="unused"] { color:var(--dsw-alias-label-tertiary); }
 .hm-activity-status[data-status="failed"] { color:var(--dsw-alias-state-error-primary); }
 .hm-activity-body { color:var(--dsw-alias-label-secondary); font-size:var(--dsh-content-font-size-secondary,13px); line-height:1.6; }
@@ -843,6 +845,7 @@ window.__ModuleLoader__.load({
       }
       const open = expanded && expandable;
       return h(DisclosureRow, {
+        titleClassName: 'hm-activity-title',
         icon: h(IconSparkleRegular, { size: 14 }),
         title: 'Hindsight',
         open,
@@ -851,8 +854,10 @@ window.__ModuleLoader__.load({
         onToggle: toggle,
         expandOnRowClick: true,
         keepContentWhenOpen: true,
-        collapsedContent: h('span', { className: 'hm-activity-status', 'data-status': status, role: 'status' },
-          h(TextShimmer, null, `· ${t(label)}`)),
+        collapsedContent: h(React.Fragment, null,
+          h('span', { className: 'hm-activity-separator', 'data-shimmer-decoration': true, 'aria-hidden': true }),
+          h('span', { className: 'hm-activity-status', 'data-status': status, role: 'status' },
+            h(TextShimmer, null, t(label)))),
       }, open ? h('div', { className: 'hm-activity-body' },
         recalls.map((item) => Recall({ item, sessionId, t })),
         writebacks.map((record) => Writeback({ record, sessionId, t })),

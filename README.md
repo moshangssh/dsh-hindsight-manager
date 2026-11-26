@@ -8,7 +8,8 @@
 聊天提示通过宿主生命周期与工具执行事件观察实际活动。两个插件安装在同一个 DSH profile 中，分别通过插件市场或插件管理命令更新。
 以明确的原版官方包与宿主版本进行组合验证。
 
-**0.7.1 只更新管理器，官方包保持原样。** 不导入官方内部运行时，不修改其文件、函数或消息 source，
+**0.7.2 只更新管理器，官方包保持原样。** 本版调整聊天活动行的标题字重、分隔点与状态文本布局。
+不导入官方内部运行时，不修改其文件、函数或消息 source，
 不替换 fetch 或全局 dispatcher。回写回执和召回引用来自正在发生的原生 HTTP 请求/响应。
 详细接口与验证边界见 [合同说明](docs/hindsight-read-contracts.md)。
 
@@ -32,7 +33,7 @@ dsh plugin --profile web add github:moshangssh/dsh-hindsight-manager
 部署机器不能连接外网时，在开发机器进入本仓库执行 `npm pack`，传入安装包：
 
 ```bash
-dsh plugin --profile web add ./dsh-hindsight-manager-0.7.1.tgz --offline
+dsh plugin --profile web add ./dsh-hindsight-manager-0.7.2.tgz --offline
 ```
 
 这个安装包只包含管理器及测试、说明，不包含官方包或运行时补丁。Node.js、DSH、官方 Hindsight 插件和可访问的 Hindsight 服务
@@ -197,7 +198,7 @@ manager 的逐轮正文检索默认关闭。若需要，在根 manager.config.js
 
 ## 从旧增强方案迁移
 
-0.7.1 面向未修改的官方 0.8.8。若已经使用原版，仅更新管理器；若已安装本地增强包，需在实际部署时用原版包替换，
+0.7.2 面向未修改的官方 0.8.8。若已经使用原版，仅更新管理器；若已安装本地增强包，需在实际部署时用原版包替换，
 保留原有 coding-agent.json。当前代码修改不会替换任何正式安装。
 仓库历史 runtime-patches 仅保留先前资料，不再随管理器分发，CI 不再给官方包打补丁。
 此前 0.6.0 + 第 3 版增强包已撤回，以 manager-only 交付为准。
@@ -207,7 +208,7 @@ manager 的逐轮正文检索默认关闭。若需要，在根 manager.config.js
 0.1.0 内置了修改过的 Hindsight 运行时；0.2.0 将记忆运行交回官方插件：
 
 1. 在同一个 profile 安装并启用官方 `@vectorize-io/hindsight-coding-agents`。
-2. 将管理器更新到当前 0.7.1。
+2. 将管理器更新到当前 0.7.2。
 3. 如果先前按旧版说明在 `cordis.patch.yml` 中设置了 `id: hindsight` 的 `disabled: true`，
    移除该禁用设置，或将其改为 `false`。
 4. 重启 DSH 并刷新浏览器。

@@ -23,7 +23,7 @@ test('packed bundle and native local links activate with the DSH session API', a
     const packed = join(temp, 'package');
     const manifest = JSON.parse(readFileSync(join(packed, 'package.json'), 'utf8'));
     assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
-    assert.equal(manifest.version, '0.7.1');
+    assert.equal(manifest.version, '0.7.2');
     assert.equal(manifest.engines.dsh, '0.2.2-rc.1');
     assert.equal(manifest.peerDependencies['@deepseek-ai/dsh-session'], manifest.engines.dsh);
     assert.equal(manifest.devDependencies['@deepseek-ai/dsh-session'], manifest.engines.dsh);
